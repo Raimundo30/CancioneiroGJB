@@ -64,6 +64,8 @@ async function initEditorFolha(folhaId) {
 	}
 
 	estadoFolha.folha = folhaCarregada;
+	// Os cânticos são lidos de novo ao abrir o editor (podem ter sido editados entretanto)
+	estadoFolha.canticosCache = {};
 	estadoFolha.indice = await carregarIndice();
 
 	inicializarCabecalhoEditorFolha();
@@ -132,7 +134,27 @@ async function renderizarEditorFolha() {
 		// --- Cânticos do momento ---
 		for (const entrada of momento.canticos) {
 			const canticoData = await carregarCantico(entrada.canticoId);
-			if (!canticoData) continue;
+			if (!canticoData) {
+				// O cântico já não existe (foi apagado): avisa quem edita e deixa tirá-lo da folha
+				const emFalta = document.createElement("div");
+				emFalta.className = "folha-cantico folha-cantico-removido";
+				emFalta.innerHTML = `
+					<div class="folha-cantico-cabecalho">
+						<div class="folha-cantico-info">
+							<span class="folha-cantico-titulo">Cântico removido</span>
+							<span class="folha-cantico-notas">Este cântico já não existe no cancioneiro e não aparece na folha.</span>
+						</div>
+						<div class="btn-main btn-normal">
+							<button type="button" class="btn-apagar btn-remover-em-falta" title="Tirar da folha">✕</button>
+						</div>
+					</div>
+				`;
+				const btn = emFalta.querySelector(".btn-remover-em-falta");
+				btn.dataset.momento = momento.id;
+				btn.dataset.cantico = entrada.canticoId;
+				secDiv.appendChild(emFalta);
+				continue;
+			}
 
 			const { meta, dados } = canticoData;
 			const semitons = entrada.tom || 0;
@@ -301,6 +323,17 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 				gravarAlteracoes();
 				renderizarEditorFolha();
 			}
+		});
+	});
+
+	// Tirar da folha um cântico que já não existe
+	document.querySelectorAll(".btn-remover-em-falta").forEach(btn => {
+		btn.addEventListener("click", () => {
+			const momento = estadoFolha.folha.momentos.find(m => m.id === btn.dataset.momento);
+			if (!momento) return;
+			momento.canticos = momento.canticos.filter(c => c.canticoId !== btn.dataset.cantico);
+			gravarAlteracoes();
+			renderizarEditorFolha();
 		});
 	});
 
@@ -664,10 +697,10 @@ function inicializarCabecalhoEditorFolha() {
 		const remota = estadoFolha.folha.tipo !== "privada";
 		const aviso = remota
 			? "Tem a certeza que quer apagar esta folha? Fica guardada na reciclagem (só o administrador a pode recuperar)."
-			: "Tem a certeza que quer apagar esta folha? Esta ação não pode ser desfeita.";
+			: "Tem a certeza que quer apagar esta folha? Fica na reciclagem deste dispositivo durante 30 dias (Definições → Folhas privadas).";
 		if (confirm(aviso)) {
 			if (!remota) {
-				Cancioneiro.folhas.apagar(folha.id);
+				if (!Cancioneiro.folhas.apagarParaReciclagem(folha.id)) return;
 			} else {
 				const resultado = await window.Cancioneiro.dbApi.apagarFolha(estadoFolha.folha);
 				if (!resultado.sucesso) {

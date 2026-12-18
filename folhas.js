@@ -31,18 +31,60 @@ window.Cancioneiro.folhas = (function () {
 
 	const KEY_PRIVADAS = "folhas_privadas";
 	const KEY_PARTILHADAS = "folhas_partilhadas";
+	const KEY_RECUPERACAO = "folhas_privadas_recuperacao";
+	const KEY_RECICLAGEM = "folhas_privadas_reciclagem";
+	const DIAS_RECICLAGEM = 30;
 
-	function carregarTodas() {
+	// Lê uma lista do localStorage. Se o conteúdo estiver corrompido, guarda-o à parte
+	// (para não ser apagado pela gravação seguinte) e começa uma lista vazia.
+	function lerLista(chave) {
+		const guardado = localStorage.getItem(chave);
+		if (!guardado) return [];
 		try {
-			const guardado = localStorage.getItem(KEY_PRIVADAS);
-			return guardado ? JSON.parse(guardado) : [];
-		} catch {
+			const lista = JSON.parse(guardado);
+			if (Array.isArray(lista)) return lista;
+			throw new Error("não é uma lista");
+		} catch (erro) {
+			console.error(`Dados corrompidos em ${chave}:`, erro);
+			const chaveCopia = `${KEY_RECUPERACAO}_${chave}`;
+			if (!localStorage.getItem(chaveCopia)) {
+				try { localStorage.setItem(chaveCopia, guardado); } catch { /* sem espaço */ }
+			}
+			localStorage.removeItem(chave);
+			alert("Os dados das folhas privadas neste dispositivo estavam danificados. " +
+				"Foi guardada uma cópia do conteúdo antigo (" + chaveCopia + ") para tentar recuperá-lo.");
 			return [];
 		}
 	}
 
+	// Grava uma lista no localStorage. Devolve false (e avisa) se não houver espaço.
+	function gravarLista(chave, lista) {
+		try {
+			localStorage.setItem(chave, JSON.stringify(lista));
+			return true;
+		} catch (erro) {
+			console.error(`Não foi possível gravar ${chave}:`, erro);
+			alert("Não foi possível guardar neste dispositivo (o espaço de armazenamento do browser pode estar cheio). " +
+				"A última alteração não foi gravada.");
+			return false;
+		}
+	}
+
+	function carregarTodas() {
+		return lerLista(KEY_PRIVADAS);
+	}
+
 	function guardarTodas(folhas) {
-		localStorage.setItem(KEY_PRIVADAS, JSON.stringify(folhas));
+		return gravarLista(KEY_PRIVADAS, folhas);
+	}
+
+	// Pede ao browser para não apagar estes dados quando precisar de espaço (pode recusar)
+	function pedirArmazenamentoPersistente() {
+		try {
+			navigator.storage?.persisted?.().then(jaPersistente => {
+				if (!jaPersistente) navigator.storage.persist?.();
+			}).catch(() => {});
+		} catch { /* não suportado */ }
 	}
 
 	function gerarId() {
@@ -73,8 +115,7 @@ window.Cancioneiro.folhas = (function () {
 		// FIM DO DEBUG
 
 		// Carregar privadas e normalizar
-		const guardado_privado = localStorage.getItem(KEY_PRIVADAS);
-		const parsed_privado = guardado_privado ? JSON.parse(guardado_privado) : [];
+		const parsed_privado = carregarTodas();
 		const lista_privada = parsed_privado.map(f => ({
 			...f,
 			tipo: "privada"
@@ -109,7 +150,8 @@ window.Cancioneiro.folhas = (function () {
 			}))
 		};
 		folhas.push(novaFolha);
-		guardarTodas(folhas);
+		if (!guardarTodas(folhas)) return null;
+		pedirArmazenamentoPersistente();
 		return novaFolha;
 	}
 
@@ -118,12 +160,96 @@ window.Cancioneiro.folhas = (function () {
 		const indice = folhas.findIndex(f => f.id === folhaAtualizada.id);
 		if (indice === -1) return false;
 		folhas[indice] = folhaAtualizada;
-		guardarTodas(folhas);
-		return true;
+		return guardarTodas(folhas);
 	}
 
+	// Retira a folha da lista (sem reciclagem). Usado quando a folha passa a remota.
 	function apagar(id) {
-		guardarTodas(carregarTodas().filter(f => f.id !== id));
+		return guardarTodas(carregarTodas().filter(f => f.id !== id));
+	}
+
+	// ----- Reciclagem local (folhas privadas apagadas, durante 30 dias) -----
+
+	function lerReciclagem() {
+		const limite = Date.now() - DIAS_RECICLAGEM * 24 * 3600 * 1000;
+		const lista = lerLista(KEY_RECICLAGEM);
+		const validas = lista.filter(item => item?.folha?.id && new Date(item.apagadaEm).getTime() > limite);
+		if (validas.length !== lista.length) gravarLista(KEY_RECICLAGEM, validas);
+		return validas;
+	}
+
+	// Apaga uma folha privada, guardando-a na reciclagem local
+	function apagarParaReciclagem(id) {
+		const folha = obter(id);
+		if (!folha) return false;
+		const reciclagem = lerReciclagem().filter(item => item.folha.id !== id);
+		reciclagem.push({ folha, apagadaEm: new Date().toISOString() });
+		if (!gravarLista(KEY_RECICLAGEM, reciclagem)) return false;
+		return apagar(id);
+	}
+
+	function listarReciclagem() {
+		return lerReciclagem()
+			.sort((a, b) => b.apagadaEm.localeCompare(a.apagadaEm))
+			.map(item => ({
+				...item,
+				expiraEm: new Date(new Date(item.apagadaEm).getTime() + DIAS_RECICLAGEM * 24 * 3600 * 1000).toISOString()
+			}));
+	}
+
+	function restaurarDaReciclagem(id) {
+		const reciclagem = lerReciclagem();
+		const item = reciclagem.find(x => x.folha.id === id);
+		if (!item) return false;
+		const folhas = carregarTodas();
+		// Se já existir uma folha com o mesmo ID, a restaurada fica como cópia
+		const folha = folhas.some(f => f.id === id)
+			? { ...item.folha, id: gerarId(), titulo: `${item.folha.titulo} (restaurada)` }
+			: item.folha;
+		folhas.push({ ...folha, tipo: "privada" });
+		if (!guardarTodas(folhas)) return false;
+		return gravarLista(KEY_RECICLAGEM, reciclagem.filter(x => x.folha.id !== id));
+	}
+
+	function apagarDaReciclagem(id) {
+		return gravarLista(KEY_RECICLAGEM, lerReciclagem().filter(x => x.folha.id !== id));
+	}
+
+	// ----- Exportar / importar folhas privadas -----
+
+	function exportarPrivadas() {
+		return {
+			formato: "cancioneiro-folhas-privadas",
+			versao: 1,
+			exportadoEm: new Date().toISOString(),
+			folhas: carregarTodas().map(f => ({ ...f, tipo: "privada" }))
+		};
+	}
+
+	// Junta as folhas de um ficheiro exportado. Nunca apaga nem substitui folhas existentes:
+	// uma folha igual é ignorada; uma diferente com o mesmo ID entra como cópia.
+	// Devolve { sucesso, importadas, ignoradas, erro? }.
+	function importarPrivadas(dados) {
+		if (!dados || dados.formato !== "cancioneiro-folhas-privadas" || !Array.isArray(dados.folhas)) {
+			return { sucesso: false, erro: "O ficheiro não é uma exportação de folhas privadas do Cancioneiro." };
+		}
+		const folhas = carregarTodas();
+		let importadas = 0, ignoradas = 0;
+		for (const f of dados.folhas) {
+			if (!f || typeof f.id !== "string" || !Array.isArray(f.momentos)) { ignoradas++; continue; }
+			const existente = folhas.find(x => x.id === f.id);
+			if (existente && JSON.stringify({ ...existente, tipo: "privada" }) === JSON.stringify({ ...f, tipo: "privada" })) {
+				ignoradas++;
+				continue;
+			}
+			const nova = existente
+				? { ...f, id: gerarId(), titulo: `${f.titulo || "Folha"} (importada)` }
+				: f;
+			folhas.push({ ...nova, tipo: "privada" });
+			importadas++;
+		}
+		if (importadas && !guardarTodas(folhas)) return { sucesso: false, erro: "Sem espaço para guardar." };
+		return { sucesso: true, importadas, ignoradas };
 	}
 
 	// Guarda uma folha vinda de fora (ex.: remota → privada) mantendo o mesmo ID
@@ -181,6 +307,12 @@ window.Cancioneiro.folhas = (function () {
 		guardar,
 		apagar,
 		importar,
+		apagarParaReciclagem,
+		listarReciclagem,
+		restaurarDaReciclagem,
+		apagarDaReciclagem,
+		exportarPrivadas,
+		importarPrivadas,
 		adicionarCantico,
 		removerCantico,
 		obterMomentosBase
@@ -213,12 +345,28 @@ async function carregarCantico(canticoId) {
 	return estadoFolha.canticosCache[canticoId];
 }
 
-async function gravarAlteracoes() {
+// Gravações em fila: uma de cada vez, por ordem. Se já houver uma à espera, junta-se a ela
+// (grava o estado mais recente da folha). Evita gravações sobrepostas e falsos conflitos.
+let _ultimaGravacao = Promise.resolve(true);
+let _gravacaoPendente = null;
+
+function gravarAlteracoes() {
+	if (_gravacaoPendente) return _gravacaoPendente;
+	const pendente = _ultimaGravacao.then(() => {
+		_gravacaoPendente = null;
+		return _gravarAgora();
+	});
+	_gravacaoPendente = pendente;
+	_ultimaGravacao = pendente.catch(() => false);
+	return pendente;
+}
+
+async function _gravarAgora() {
 	const estadoFolha = obterEstadoFolha();
+	if (!estadoFolha.folha) return false;
 
 	if (estadoFolha.folha.tipo === "privada") {
-		window.Cancioneiro.folhas.guardar(estadoFolha.folha);
-		return true;
+		return window.Cancioneiro.folhas.guardar(estadoFolha.folha);
 	}
 
 	let resultado;
@@ -227,6 +375,13 @@ async function gravarAlteracoes() {
 	} catch (e) {
 		console.error("Erro a atualizar folha partilhada:", e);
 		resultado = { sucesso: false, erro: e.message };
+	}
+
+	if (resultado?.conflito) {
+		alert(resultado.erro + "\n\nA página vai ser recarregada para mostrar a versão atual. " +
+			"A sua última alteração não foi gravada; volte a fazê-la, se ainda for precisa.");
+		location.reload();
+		return false;
 	}
 
 	if (!resultado?.sucesso) {

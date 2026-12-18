@@ -131,6 +131,11 @@ function limparFolha(folha, tipo, salt) {
 	return limpa;
 }
 
+// Erro lançado quando a folha foi alterada noutro dispositivo desde que foi aberta
+class ErroConflito extends Error {
+	constructor(mensagem) { super(mensagem); this.name = "ErroConflito"; }
+}
+
 function ehPermissaoNegada(erro) {
 	return erro && (erro.code === "permission-denied" || /PERMISSION_DENIED/i.test(erro.message || ""));
 }
@@ -383,23 +388,38 @@ window.Cancioneiro.dbApi = {
 
 	/**
 	 * Executa operações sobre uma folha remota, com a prova do código no mesmo lote.
-	 * `operacoes(lote)` acrescenta as escritas ao lote.
+	 * `operacoes(lote, dadosAtuais)` acrescenta as escritas ao lote.
+	 * `verificar(tx)` (opcional): lê o estado atual numa transação antes de escrever;
+	 *   pode lançar ErroConflito. O que devolver é passado a `operacoes` como `dadosAtuais`.
 	 * Devolve { sucesso, erro? }.
 	 */
-	_escreverComCodigo: async function (folha, operacoes) {
+	_escreverComCodigo: async function (folha, operacoes, verificar = null) {
+		// Escreve num lote simples ou, se houver verificação, numa transação
+		const executar = async (extra) => {
+			if (verificar) {
+				await runTransaction(db, async (tx) => {
+					const dadosAtuais = await verificar(tx);
+					operacoes(tx, dadosAtuais);
+					if (extra) extra(tx);
+				});
+			} else {
+				const lote = writeBatch(db);
+				operacoes(lote);
+				if (extra) extra(lote);
+				await lote.commit();
+			}
+		};
+
 		if (this.isAdminAuthenticated()) {
-			const lote = writeBatch(db);
-			operacoes(lote);
-			await lote.commit();
+			await executar(null);
 			return { sucesso: true };
 		}
 
 		const tentarLote = async (codigo) => {
 			const chave = await AuthUtils.chaveDe(codigo, folha.codigoSalt);
-			const lote = writeBatch(db);
-			operacoes(lote);
-			lote.set(doc(db, COL_PROVAS, folha.id), { chave, nonce: AuthUtils.gerarNonce() });
-			await lote.commit();
+			await executar((lote) => {
+				lote.set(doc(db, COL_PROVAS, folha.id), { chave, nonce: AuthUtils.gerarNonce() });
+			});
 		};
 
 		// 1) Com o código guardado (caso normal: uma só escrita em lote)
@@ -422,7 +442,7 @@ window.Cancioneiro.dbApi = {
 		// 2) Sem código válido: pede-o (e confirma-o) e tenta de novo
 		const resultadoAuth = await this.autenticarFolha(folha);
 		if (!resultadoAuth.sucesso) return resultadoAuth;
-		if (resultadoAuth.admin_bypass) return this._escreverComCodigo(folha, operacoes);
+		if (resultadoAuth.admin_bypass) return this._escreverComCodigo(folha, operacoes, verificar);
 
 		try {
 			await tentarLote(resultadoAuth.codigo);
@@ -434,16 +454,36 @@ window.Cancioneiro.dbApi = {
 		}
 	},
 
+	/**
+	 * Grava uma folha remota. Recusa se a folha foi alterada noutro dispositivo
+	 * desde que foi aberta (compara a dataModificacao numa transação).
+	 * Em caso de sucesso, atualiza folhaData.dataModificacao (a versão aberta passa a ser a gravada).
+	 * Devolve { sucesso, conflito?, erro? }.
+	 */
 	atualizarFolha: async function (folhaData) {
 		if (!folhaData?.id || !["partilhada", "publica"].includes(folhaData.tipo)) {
 			return { sucesso: false, erro: "Folha inválida" };
 		}
 		try {
+			const versaoAberta = folhaData.dataModificacao || null;
 			const dados = limparFolha(folhaData, folhaData.tipo, folhaData.codigoSalt);
-			return await this._escreverComCodigo(folhaData, (lote) => {
-				lote.set(doc(db, COL_FOLHAS, dados.id), dados);
-			});
+			const ref = doc(db, COL_FOLHAS, dados.id);
+			const resultado = await this._escreverComCodigo(
+				folhaData,
+				(lote) => { lote.set(ref, dados); },
+				async (tx) => {
+					const snap = await tx.get(ref);
+					if (!snap.exists()) throw new ErroConflito("Esta folha já não existe (pode ter sido apagada noutro dispositivo).");
+					const versaoRemota = snap.data().dataModificacao || null;
+					if (versaoAberta && versaoRemota !== versaoAberta) {
+						throw new ErroConflito("Esta folha foi alterada noutro dispositivo depois de a abrir.");
+					}
+				}
+			);
+			if (resultado.sucesso) folhaData.dataModificacao = dados.dataModificacao;
+			return resultado;
 		} catch (error) {
+			if (error instanceof ErroConflito) return { sucesso: false, conflito: true, erro: error.message };
 			console.error("Erro ao atualizar folha:", error);
 			return { sucesso: false, erro: "Erro ao guardar a folha." };
 		}
@@ -457,17 +497,27 @@ window.Cancioneiro.dbApi = {
 			return { sucesso: false, erro: "Folha inválida" };
 		}
 		try {
-			const copia = { ...limparFolha(folha, folha.tipo, folha.codigoSalt), apagadaEm: new Date().toISOString() };
-			const resultado = await this._escreverComCodigo(folha, (lote) => {
-				lote.set(doc(db, COL_BIN_FOLHAS, folha.id), copia);
-				lote.delete(doc(db, COL_FOLHAS, folha.id));
-			});
+			const ref = doc(db, COL_FOLHAS, folha.id);
+			// Na reciclagem fica a versão que está na base de dados (pode ser mais recente do que a aberta)
+			const resultado = await this._escreverComCodigo(
+				folha,
+				(lote, atual) => {
+					lote.set(doc(db, COL_BIN_FOLHAS, folha.id), { ...atual, apagadaEm: new Date().toISOString() });
+					lote.delete(ref);
+				},
+				async (tx) => {
+					const snap = await tx.get(ref);
+					if (!snap.exists()) throw new ErroConflito("Esta folha já não existe (pode ter sido apagada noutro dispositivo).");
+					return snap.data();
+				}
+			);
 			if (resultado.sucesso) {
 				esquecerCodigo(folha.id);
 				removerDaListaPartilhadas(folha.id);
 			}
 			return resultado;
 		} catch (error) {
+			if (error instanceof ErroConflito) return { sucesso: false, conflito: true, erro: error.message };
 			console.error("Erro ao apagar folha:", error);
 			return { sucesso: false, erro: "Erro ao apagar a folha." };
 		}
@@ -487,14 +537,19 @@ window.Cancioneiro.dbApi = {
 			const novoSalt = AuthUtils.gerarSalt();
 			const verificador = await AuthUtils.verificadorDe(await AuthUtils.chaveDe(codigo, novoSalt));
 
+			const novaData = new Date().toISOString();
 			const resultado = await this._escreverComCodigo(folha, (lote) => {
 				lote.set(doc(db, COL_SEGREDOS, folha.id), { verificador });
 				lote.update(doc(db, COL_FOLHAS, folha.id), {
 					codigoSalt: novoSalt,
-					dataModificacao: new Date().toISOString()
+					dataModificacao: novaData
 				});
 			});
 			if (!resultado.sucesso) return resultado;
+
+			// A versão aberta passa a ter o salt e a data novos (evita um falso conflito na gravação seguinte)
+			folha.codigoSalt = novoSalt;
+			folha.dataModificacao = novaData;
 
 			guardarCodigo(folha.id, codigo);
 			return { sucesso: true, codigo, novoSalt };
@@ -538,11 +593,12 @@ window.Cancioneiro.dbApi = {
 			// Partilhada ↔ pública: só muda o campo tipo (admin)
 			if (tipoDestino !== "privada") {
 				if (!admin) return { sucesso: false, erro: "Só o administrador pode mudar entre partilhada e pública." };
+				const novaData = new Date().toISOString();
 				await updateDoc(doc(db, COL_FOLHAS, folha.id), {
 					tipo: tipoDestino,
-					dataModificacao: new Date().toISOString()
+					dataModificacao: novaData
 				});
-				return { sucesso: true, folha: { ...folha, tipo: tipoDestino } };
+				return { sucesso: true, folha: { ...folha, tipo: tipoDestino, dataModificacao: novaData } };
 			}
 
 			// Remota → privada: copia localmente; só depois apaga a remota (vai para bin-folhas)

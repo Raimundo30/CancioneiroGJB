@@ -60,6 +60,22 @@
 			</div>
 		</div>
 
+		<!-- Folhas privadas: cópia num ficheiro e reciclagem local -->
+		<div id="painel-folhas-privadas">
+			<hr class="painel-separador">
+			<div class="painel-secao-titulo">Folhas privadas</div>
+			<p class="painel-nota">Ficam só neste dispositivo. Exporte uma cópia para não as perder.</p>
+			<div class="painel-botoes-linha">
+				<button class="btn-normal btn-texto" id="btn-exportar-privadas">Exportar</button>
+				<button class="btn-normal btn-texto" id="btn-importar-privadas">Importar</button>
+				<input type="file" id="input-importar-privadas" accept=".json,application/json" hidden>
+			</div>
+			<div class="painel-botoes-linha">
+				<button class="btn-normal btn-texto" id="btn-reciclagem-privadas">Reciclagem</button>
+			</div>
+			<ul id="lista-reciclagem-privadas" class="lista-reciclagem oculto"></ul>
+		</div>
+
 		<!-- Secção de definições de Admin -->
 		<div id="painel-definicoes-admin">
 			<hr class="painel-separador">

@@ -6,6 +6,10 @@ async function renderEditorCantico(canticoId) {
 	const app = document.getElementById("app");
 	if (!app) return;
 
+	// Começa sempre do zero: nunca reaproveitar o cântico aberto antes (podia ser gravado por cima)
+	canticoCache = novoCanticoVazio();
+	estadoGravado = null;
+
 	app.innerHTML = `
 		<header class="header-grid">
 			<div class="header-info">
@@ -16,6 +20,7 @@ async function renderEditorCantico(canticoId) {
 			<div class="btn-header btn-normal">
 				<!-- Botão de definições -->
 				<button id="btn-definicoes" title="Definições">⚙</button>
+				<button id="btn-guardar-topo" title="Guardar">💾</button>
 				<button id="btn-editar-cantico" title="Editar cântico" class="admin oculto">✎</button>
 			</div>
 		</header>
@@ -127,28 +132,34 @@ async function initEditorCantico(canticoId) {
 		else navigate("/home"); 
 	});
 
-	// --- GUARDAR CÂNTICO ---
-	const btnGuardar = document.getElementById("btn-guardar");
-	if (btnGuardar) {
-		btnGuardar.addEventListener("click", async () => {
-			if (window.Cancioneiro.dbApi.isAdminAuthenticated() && validarCantico()) {
-				await guardarCantico();
-			}
-		});
-	}
+	// --- GUARDAR CÂNTICO (botão do cabeçalho e botão da pré-visualização) ---
+	document.getElementById("btn-guardar")?.addEventListener("click", pedirGuardar);
+	document.getElementById("btn-guardar-topo")?.addEventListener("click", pedirGuardar);
 
-	const indice = await window.Cancioneiro.dbApi.carregarIndice();
+	let indice;
+	try {
+		indice = await window.Cancioneiro.dbApi.carregarIndice();
+	} catch (erro) {
+		console.error("Erro ao carregar o índice:", erro);
+		mostrarErroEditor("Não foi possível carregar os dados. Verifique a ligação e tente outra vez.");
+		return;
+	}
 	const setCats = new Set();
 	indice.forEach(c => c.categorias?.forEach(cat => setCats.add(cat)));
 	todasCategoriasGlobais = Array.from(setCats).sort();
 
 	if (canticoId) {
-		await carregarDadosCantico(canticoId, indice);
+		// Se o cântico não carregar, não se mostra o editor (não pode haver nada para gravar)
+		if (!(await carregarDadosCantico(canticoId, indice))) return;
 		renderizarBlocosLetra();
 	} else {
 		renderizarCategorias();
 		renderizarBlocosLetra();
 	}
+
+	// Estado de referência para saber se há alterações por gravar
+	estadoGravado = estadoAtualEditor();
+	window.Cancioneiro.protegerSaida(haAlteracoesNoEditor);
 
 	document.addEventListener("preferencia-alterada", (e) => {
 		if (e.detail.chave === "notacao") {
@@ -187,11 +198,68 @@ async function initEditorCantico(canticoId) {
 
 /* ----------------------------------------------------------------------------- */
 // Cache local para as edições
-let canticoCache = {
-	id: null,
-	meta: { title: "", subtitle: "", author: "", key: "", capo: "", categorias: [] },
-	sections: []
-};
+function novoCanticoVazio() {
+	return {
+		id: null,
+		meta: { title: "", subtitle: "", author: "", key: "", capo: "", categorias: [] },
+		sections: []
+	};
+}
+let canticoCache = novoCanticoVazio();
+
+// Estado do editor na última gravação (ou ao abrir), para detetar alterações por gravar
+let estadoGravado = null;
+
+function estadoAtualEditor() {
+	if (!document.getElementById("edit-titulo")) return null;
+	return gerarChordPro() + "\n" + JSON.stringify(canticoCache.meta.categorias || []);
+}
+
+function haAlteracoesNoEditor() {
+	const atual = estadoAtualEditor();
+	return estadoGravado !== null && atual !== null && atual !== estadoGravado;
+}
+
+function mostrarErroEditor(mensagem) {
+	const conteudo = document.getElementById("editor-conteudo");
+	if (conteudo) {
+		conteudo.innerHTML = "";
+		const p = document.createElement("p");
+		p.className = "editor-erro";
+		p.textContent = mensagem;
+		conteudo.appendChild(p);
+	}
+	document.getElementById("btn-guardar-topo")?.remove();
+}
+
+// "Guardar": fora da pré-visualização, leva primeiro à pré-visualização para confirmar;
+// na pré-visualização, grava. Se a sessão de admin tiver acabado, pede o login e continua.
+async function pedirGuardar() {
+	const tabAtiva = document.querySelector(".tab-btn.ativo")?.dataset.tab;
+	if (tabAtiva !== "tab-preview") {
+		document.querySelector('.tab-btn[data-tab="tab-preview"]')?.click();
+		const msg = document.getElementById("msg-guardar-status");
+		if (msg) {
+			msg.textContent = "Confirme que está tudo bem e carregue outra vez em Guardar.";
+			msg.style.color = "var(--cor-texto-secundario)";
+		}
+		document.getElementById("btn-guardar")?.scrollIntoView({ behavior: "smooth", block: "center" });
+		return;
+	}
+
+	if (!validarCantico()) return;
+
+	if (!window.Cancioneiro.dbApi.isAdminAuthenticated()) {
+		alert("A sessão de administrador terminou. Entre outra vez para gravar (as alterações continuam no editor).");
+		const login = await window.Cancioneiro.dbApi.authAdmin();
+		if (!login?.sucesso) {
+			if (login?.erro) alert(login.erro);
+			return;
+		}
+	}
+
+	await guardarCantico();
+}
 
 let todasCategoriasGlobais = [];
 
@@ -360,13 +428,21 @@ function stringifyLinhaEditor(linhaObj) {
 // Metadados e Carregamento
 // -----------------------------------------------------------------------------
 
+// Devolve true se o cântico foi carregado; false (e mostra o erro no lugar do editor) se não.
 async function carregarDadosCantico(canticoId, indiceGlobal) {
-	if (!canticoId) return;
+	if (!canticoId) return false;
 
-	const docData = await window.Cancioneiro.dbApi.carregarCantico(canticoId);
+	let docData = null;
+	try {
+		docData = await window.Cancioneiro.dbApi.carregarCantico(canticoId);
+	} catch (erro) {
+		console.error("Erro ao carregar o cântico:", erro);
+		mostrarErroEditor("Não foi possível carregar o cântico. Verifique a ligação e tente outra vez.");
+		return false;
+	}
 	if (!docData) {
-		alert("Cântico não encontrado para edição.");
-		return;
+		mostrarErroEditor("Cântico não encontrado para edição.");
+		return false;
 	}
 
 	const dadosParsed = window.Cancioneiro.parser.parseChordPro(docData.conteudoChordPro);
@@ -424,6 +500,7 @@ async function carregarDadosCantico(canticoId, indiceGlobal) {
 		canticoCache.meta.categorias = [...metaIndice.categorias];
 	}
 	preencherFormularioMeta();
+	return true;
 }
 
 function preencherFormularioMeta() {
@@ -1110,16 +1187,12 @@ async function guardarCantico() {
 
 		// Se é um cântico existente, atualiza; se não, cria um novo
 		if (canticoCache.id) {
-			// Atualiza cântico existente
-			await window.Cancioneiro.dbApi.atualizarCantico(canticoCache.id, canticoData);
-
-			// Também atualiza as categorias na base de dados se for necessário
-			// (assumindo que existe um campo de categorias no documento)
-			if (canticoCache.meta.categorias && canticoCache.meta.categorias.length > 0) {
-				await window.Cancioneiro.dbApi.atualizarCantico(canticoCache.id, {
-					categorias: canticoCache.meta.categorias
-				});
-			}
+			// Atualiza cântico existente numa só escrita (as categorias vão sempre, mesmo vazias)
+			await window.Cancioneiro.dbApi.atualizarCantico(canticoCache.id, {
+				...canticoData,
+				categorias: [...(canticoCache.meta.categorias || [])]
+			});
+			estadoGravado = estadoAtualEditor();
 
 			msgStatus.textContent = "✓ Alterações guardadas com sucesso!";
 			msgStatus.style.color = "#4CAF50";
@@ -1140,6 +1213,7 @@ async function guardarCantico() {
 			});
 
 			canticoCache.id = newId;
+			estadoGravado = estadoAtualEditor(); // já está gravado: pode sair sem aviso
 			msgStatus.textContent = "✓ Cântico criado com sucesso!";
 			msgStatus.style.color = "#4CAF50";
 			navigate("/editor-cantico", { id: canticoCache.id });

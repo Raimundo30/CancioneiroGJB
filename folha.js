@@ -52,6 +52,8 @@ async function initFolha(folhaId) {
 
 	estadoFolha.folha = folhaCarregada;
 	estadoFolha.momentoAtivo = 0;
+	// Os cânticos são lidos de novo ao abrir uma folha (podem ter sido editados entretanto)
+	estadoFolha.canticosCache = {};
 
 	if (estadoFolha.folha.tipo === "partilhada") {
 		const folhasPartilhadas = JSON.parse(localStorage.getItem(Cancioneiro.folhas.KEY_PARTILHADAS) || "[]");
@@ -755,8 +757,9 @@ function guardarCopiaPrivada() {
 
 	// Cria e guarda localmente
 	const resultado = window.Cancioneiro.folhas.criar(folhaClone.titulo, folhaClone.data, folhaClone.notas);
+	if (!resultado) return; // sem espaço: o aviso já foi mostrado
 	resultado.momentos = folhaClone.momentos;
-	window.Cancioneiro.folhas.guardar(resultado);
+	if (!window.Cancioneiro.folhas.guardar(resultado)) return;
 
 	alert("Cópia guardada com sucesso!");
 	navigate("/editor-folha", { id: resultado.id });

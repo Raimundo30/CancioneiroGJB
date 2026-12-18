@@ -265,6 +265,7 @@ function renderizarFolhasMain() {
 	if (btnNova) {
 		btnNova.addEventListener("click", () => {
 			const novaFolha = Cancioneiro.folhas.criar("Nova folha", "", "");
+			if (!novaFolha) return; // sem espaço: o aviso já foi mostrado
 			novaFolha.tipo = "privada"; // Garantir que é privada
 			navigate("/editor-folha", { id: novaFolha.id });
 		});
