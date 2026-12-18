@@ -126,6 +126,14 @@ window.Cancioneiro.folhas = (function () {
 		guardarTodas(carregarTodas().filter(f => f.id !== id));
 	}
 
+	// Guarda uma folha vinda de fora (ex.: remota → privada) mantendo o mesmo ID
+	function importar(folha) {
+		const folhas = carregarTodas().filter(f => f.id !== folha.id);
+		folhas.push({ ...folha, tipo: "privada" });
+		guardarTodas(folhas);
+		return true;
+	}
+
 	function adicionarCantico(folhaId, momentoId, canticoId) {
 		const folhas  = carregarTodas();
 		const folha   = folhas.find(f => f.id === folhaId);
@@ -172,6 +180,7 @@ window.Cancioneiro.folhas = (function () {
 		criar,
 		guardar,
 		apagar,
+		importar,
 		adicionarCantico,
 		removerCantico,
 		obterMomentosBase
@@ -209,13 +218,20 @@ async function gravarAlteracoes() {
 
 	if (estadoFolha.folha.tipo === "privada") {
 		window.Cancioneiro.folhas.guardar(estadoFolha.folha);
-		return;
+		return true;
 	}
 
+	let resultado;
 	try {
-		return await window.Cancioneiro.dbApi.atualizarFolha(estadoFolha.folha);
+		resultado = await window.Cancioneiro.dbApi.atualizarFolha(estadoFolha.folha);
 	} catch (e) {
 		console.error("Erro a atualizar folha partilhada:", e);
+		resultado = { sucesso: false, erro: e.message };
+	}
+
+	if (!resultado?.sucesso) {
+		alert("Não foi possível guardar as alterações: " + (resultado?.erro || "erro desconhecido"));
 		return false;
 	}
+	return true;
 }

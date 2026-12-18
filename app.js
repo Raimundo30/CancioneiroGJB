@@ -55,8 +55,10 @@ async function initHome() {
 		pesquisa.renderizarLista();
 	});
 
+	// Ao entrar/sair de admin, só recarrega a lista
+	// (renderizarFolhasMain voltaria a ligar os botões e duplicaria os cliques)
 	document.addEventListener("admin-alterado", () => {
-		renderizarFolhasMain();
+		carregarFolhas();
 	});
 
 	// Google Analytics: envia evento de page_view
@@ -112,20 +114,20 @@ async function carregarFolhas() {
 		// Obter folhas privadas (locais)
 		const privadas = folhasLocal.privada;
 
-		// Obter folhas partilhadas (base de dados com referência local)
+		const dbApi = window.Cancioneiro.dbApi;
 		let partilhadas = [];
-		if (window.Cancioneiro.dbApi && window.Cancioneiro.dbApi.listarFolhaPartilhada) {
-			if(window.Cancioneiro.dbApi.isAdminAuthenticated()) {
-				partilhadas = await window.Cancioneiro.dbApi.listarFolhas("partilhada");
-			} else {
-				partilhadas = await window.Cancioneiro.dbApi.listarFolhaPartilhada(folhasLocal.partilhada);
-			}
-		}
-
-		// Obter folhas públicas (base de dados)
 		let publicas = [];
-		if (window.Cancioneiro.dbApi && window.Cancioneiro.dbApi.listarFolhas) {
-			publicas = await window.Cancioneiro.dbApi.listarFolhas("publica");
+
+		if (dbApi.isAdminAuthenticated()) {
+			// Admin: vê todas as folhas remotas
+			const todas = await dbApi.listarTodasFolhas();
+			partilhadas = todas.filter(f => f.tipo === "partilhada");
+			publicas = todas.filter(f => f.tipo === "publica");
+		} else {
+			// Partilhadas: só as que este dispositivo já abriu (pelo link)
+			partilhadas = await dbApi.listarFolhaPartilhada(window.Cancioneiro.folhas.listar().partilhada);
+			// Públicas: todas
+			publicas = await dbApi.listarFolhasPublicas();
 		}
 
 		// Guardar na memória

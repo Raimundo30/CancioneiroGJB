@@ -1,8 +1,14 @@
 // Import the functions you need from the SDKs you need
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-app.js";
-import { getFirestore, collection, getDocs, doc, getDoc, updateDoc, deleteDoc, addDoc, setDoc, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-firestore.js";
+import {
+	getFirestore, collection, getDocs, doc, getDoc, updateDoc,
+	addDoc, setDoc, runTransaction, serverTimestamp, writeBatch, query, where
+} from "https://www.gstatic.com/firebasejs/10.10.0/firebase-firestore.js";
 import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-analytics.js";
-import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-auth.js";
+import {
+	getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
+	setPersistence, browserSessionPersistence
+} from "https://www.gstatic.com/firebasejs/10.10.0/firebase-auth.js";
 
 // Your web app's Firebase configuration
 // For Firebase JS SDK v7.20.0 and later, measurementId is optional
@@ -22,52 +28,176 @@ const db = getFirestore(app);
 const analytics = getAnalytics(app);
 const auth = getAuth(app);
 
+// A sessão do admin acaba ao fechar o separador
+const persistenciaPronta = setPersistence(auth, browserSessionPersistence);
+
 // Expor a base de dados para ser usada pelo app.js, cantico.js, folhas.js, etc.
 window.Cancioneiro = window.Cancioneiro || {};
 window.Cancioneiro.db = db;
 window.Cancioneiro.auth = auth;
 
-// --- MAPA DE COLECÇÕES POR TIPO DE FOLHA ---
-const TIPOS_FOLHAS = {
-	privada: "folhas-privadas",
-	partilhada: "folhas-partilhadas",
-	publica: "folhas-publicas"
-};
+// --- CONSTANTES ---
+const UID_ADMIN = "L74iAbt0r8gePYFJJ67SGpRigyI3";
+const EMAIL_ADMIN = "admin@cancioneirogjb.com";
+const DURACAO_ADMIN_MS = 8 * 60 * 60 * 1000; // 8 horas (as regras do Firestore têm o mesmo limite)
 
-// --- HASHING ---
+const COL_FOLHAS = "folhas";
+const COL_SEGREDOS = "folhas-segredos";
+const COL_PROVAS = "folhas-provas";
+const COL_BIN_FOLHAS = "bin-folhas";
+
+// Únicos campos aceites pelas regras num documento de folha
+const CAMPOS_FOLHA = ["id", "tipo", "titulo", "data", "notas", "momentos",
+	"codigoSalt", "dataCriacao", "dataModificacao"];
+
+const CODIGO_MINIMO = 6;
+const KEY_CODIGOS = "codigos_folhas";
+const KEY_PARTILHADAS = "folhas_partilhadas";
+
+// --- HASHING E CÓDIGOS ---
 const AuthUtils = {
-	/**
-	 * Gera um hash SHA-256 do código + salt
-	 */
-	hashCodigo: async function (codigo, salt) {
-		const encoder = new TextEncoder();
-		const data = encoder.encode(codigo + salt);
-		const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-		const hashArray = Array.from(new Uint8Array(hashBuffer));
-		return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+	sha256hex: async function (texto) {
+		const dados = new TextEncoder().encode(texto);
+		const hash = await crypto.subtle.digest("SHA-256", dados);
+		return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, "0")).join("");
 	},
 
-	/**
-	 * Gera um salt aleatório (16 caracteres)
-	 */
-	gerarSalt: function () {
+	/** chave = sha256(codigo + salt): é o que viaja no pedido; o código nunca sai do dispositivo */
+	chaveDe: function (codigo, salt) {
+		return this.sha256hex(codigo + salt);
+	},
+
+	/** verificador = sha256(chave): fica em folhas-segredos, ilegível */
+	verificadorDe: function (chave) {
+		return this.sha256hex(chave);
+	},
+
+	aleatorioHex: function (bytes) {
+		return Array.from(crypto.getRandomValues(new Uint8Array(bytes)))
+			.map(b => b.toString(16).padStart(2, "0")).join("");
+	},
+
+	gerarSalt: function () { return this.aleatorioHex(8); },
+	gerarNonce: function () { return this.aleatorioHex(16); },
+
+	/** Código aleatório de 8 caracteres, sem caracteres ambíguos (0/O, 1/l/I) */
+	gerarCodigo: function () {
+		const alfabeto = "abcdefghjkmnpqrstuvwxyz23456789";
 		return Array.from(crypto.getRandomValues(new Uint8Array(8)))
-			.map(b => b.toString(16).padStart(2, '0'))
-			.join('');
-	},
-
-	/**
-	 * Valida um código comparando com o hash armazenado
-	 */
-	validarCodigo: async function (codigoIntroduzido, hashArmazenado, salt) {
-		const hashCalculado = await this.hashCodigo(codigoIntroduzido, salt);
-		return hashCalculado === hashArmazenado;
+			.map(b => alfabeto[b % alfabeto.length]).join("");
 	}
 };
 
-// --- NOVAS FUNÇÕES GLOBAIS DE BASE DE DADOS ---
+// --- CÓDIGOS GUARDADOS NO DISPOSITIVO (localStorage) ---
+function lerCodigos() {
+	try { return JSON.parse(localStorage.getItem(KEY_CODIGOS) || "{}"); } catch { return {}; }
+}
+function obterCodigoGuardado(id) {
+	return lerCodigos()[id]?.codigo || null;
+}
+function guardarCodigo(id, codigo) {
+	const codigos = lerCodigos();
+	codigos[id] = { codigo };
+	localStorage.setItem(KEY_CODIGOS, JSON.stringify(codigos));
+}
+function esquecerCodigo(id) {
+	const codigos = lerCodigos();
+	delete codigos[id];
+	localStorage.setItem(KEY_CODIGOS, JSON.stringify(codigos));
+}
+
+// --- LISTA LOCAL DE FOLHAS PARTILHADAS ---
+function removerDaListaPartilhadas(id) {
+	try {
+		const lista = JSON.parse(localStorage.getItem(KEY_PARTILHADAS) || "[]");
+		localStorage.setItem(KEY_PARTILHADAS, JSON.stringify(lista.filter(x => x !== id)));
+	} catch { /* ignora */ }
+}
+
+// --- FOLHA "LIMPA" (só os campos aceites pelas regras) ---
+function limparFolha(folha, tipo, salt) {
+	const limpa = {
+		id: String(folha.id),
+		tipo: tipo,
+		titulo: String(folha.titulo || "Nova folha"),
+		data: String(folha.data || ""),
+		notas: String(folha.notas || ""),
+		// JSON elimina valores undefined, que o Firestore recusa
+		momentos: JSON.parse(JSON.stringify(folha.momentos || [])),
+		codigoSalt: String(salt),
+		dataCriacao: String(folha.dataCriacao || new Date().toISOString()),
+		dataModificacao: new Date().toISOString()
+	};
+	return limpa;
+}
+
+function ehPermissaoNegada(erro) {
+	return erro && (erro.code === "permission-denied" || /PERMISSION_DENIED/i.test(erro.message || ""));
+}
+
+/**
+ * Pede um código novo ao utilizador (sugere um gerado). Devolve null se cancelar.
+ */
+function pedirNovoCodigo(mensagem = "Defina um código de edição para a folha") {
+	let sugestao = AuthUtils.gerarCodigo();
+	while (true) {
+		const codigo = prompt(`${mensagem} (mínimo ${CODIGO_MINIMO} caracteres).\nPode usar o código sugerido:`, sugestao);
+		if (codigo === null) return null;
+		const limpo = codigo.trim();
+		if (limpo.length >= CODIGO_MINIMO) return limpo;
+		alert(`O código tem de ter pelo menos ${CODIGO_MINIMO} caracteres.`);
+		sugestao = limpo || AuthUtils.gerarCodigo();
+	}
+}
+
+// --- ESTADO DO ADMIN ---
+let adminLoginEm = null;   // ms do último login (auth_time do token)
+let temporizadorAdmin = null;
+
+function agendarFimSessaoAdmin() {
+	clearTimeout(temporizadorAdmin);
+	if (!adminLoginEm) return;
+	const restante = adminLoginEm + DURACAO_ADMIN_MS - Date.now();
+	if (restante <= 0) {
+		signOut(auth);
+		return;
+	}
+	temporizadorAdmin = setTimeout(async () => {
+		await signOut(auth);
+		alert("A sessão de administrador terminou (8 horas). Volte a iniciar sessão se precisar.");
+	}, restante);
+}
+
+onAuthStateChanged(auth, async (user) => {
+	const eraAdmin = window.Cancioneiro.dbApi?.isAdminAuthenticated();
+
+	if (user && user.uid === UID_ADMIN) {
+		try {
+			const token = await user.getIdTokenResult();
+			adminLoginEm = Date.parse(token.authTime);
+		} catch {
+			adminLoginEm = null;
+		}
+	} else {
+		adminLoginEm = null;
+	}
+	agendarFimSessaoAdmin();
+
+	const ehAdmin = window.Cancioneiro.dbApi.isAdminAuthenticated();
+	if (ehAdmin !== eraAdmin) {
+		document.dispatchEvent(new CustomEvent("admin-alterado", { detail: { autenticado: ehAdmin } }));
+	}
+});
+
+// --- FUNÇÕES GLOBAIS DE BASE DE DADOS ---
 
 window.Cancioneiro.dbApi = {
+
+	CODIGO_MINIMO,
+	gerarCodigo: () => AuthUtils.gerarCodigo(),
+	pedirNovoCodigo,
+	obterCodigoGuardado,
+	esquecerCodigo,
 
 	// ===== Funções para cânticos =====
 
@@ -110,23 +240,23 @@ window.Cancioneiro.dbApi = {
 
 			await runTransaction(db, async (transaction) => {
 				const docSnap = await transaction.get(docRef);
-				
+
 				if (!docSnap.exists()) {
 					throw new Error("O cântico não existe.");
 				}
-	
+
 				const canticoData = docSnap.data();
-	
+
 				// 1. Movel para a reciclagem preservando o ID e adicionando a data de eliminação
 				transaction.set(binRef, {
 					...canticoData,
 					deletedAt: serverTimestamp()
 				});
-	
+
 				// 2. Elimina da coleção original na mesma operação atómica
 				transaction.delete(docRef);
 			});
-	
+
 			return {sucesso: true};
 		} catch (error) {
 			console.error("Erro ao mover cântico para a reciclagem:", error);
@@ -140,367 +270,356 @@ window.Cancioneiro.dbApi = {
 		return true;
 	},
 
-	// ===== Funções para folhas =====
+	// ===== Funções para folhas (partilhadas e públicas, coleção única "folhas") =====
 
-	criarFolha: async function (tipo, folhaData, codigoAuth = null) {
-		if (!TIPOS_FOLHAS[tipo]) { // "publica" ou "partilhada"
-			throw new Error(`Tipo de folha inválido: ${tipo}`);
-		}
-
-		if (!codigoAuth) {
-			throw new Error(`Código de edição inválido`);
-		}
-
-		const timestamp = new Date().toISOString();
-		const dadosFolha = {
-            id: folhaData.id,
-			titulo: folhaData.titulo,
-			data: folhaData.data,
-			notas: folhaData.notas,
-			momentos: folhaData.momentos,
-			tipo: tipo,
-			dataCriacao: timestamp,
-			dataModificacao: timestamp
-		};
-
-		// Faz o hash do código
-		const salt = AuthUtils.gerarSalt();
-		dadosFolha.codigoHash = await AuthUtils.hashCodigo(codigoAuth, salt);
-		dadosFolha.codigoSalt = salt;
-
-		// Preserva id
-		const docRef = doc(db, TIPOS_FOLHAS[tipo], dadosFolha.id);
-		await setDoc(docRef, dadosFolha);
-		return docRef.id;
+	/**
+	 * Carrega uma folha remota pelo ID. Devolve null se não existir.
+	 */
+	carregarFolha: async function (id) {
+		if (!id) return null;
+		const docSnap = await getDoc(doc(db, COL_FOLHAS, id));
+		return docSnap.exists() ? docSnap.data() : null;
 	},
 
-	carregarFolha: async function (tipo, id) {
-		if (!TIPOS_FOLHAS[tipo]) {
-			return null;
-		}
-
-		const docRef = doc(db, TIPOS_FOLHAS[tipo], id);
-		const docSnap = await getDoc(docRef);
-		if (docSnap.exists()) {
-			return docSnap.data();
-		}
-		else if (tipo === "partilhada") {
-			// Se não existir na partilhada, apaga a referência local (se houver)
-			localStorage.removeItem(`folha-${id}`);
-		}
-		return null;
+	/** Folhas públicas (a regra exige o filtro por tipo) */
+	listarFolhasPublicas: async function () {
+		const snap = await getDocs(query(collection(db, COL_FOLHAS), where("tipo", "==", "publica")));
+		return snap.docs.map(d => d.data());
 	},
 
-	listarFolhas: async function (tipo) {
-		if (!TIPOS_FOLHAS[tipo]) {
-			return null;
-		}
-
-		const querySnapshot = await getDocs(collection(db, TIPOS_FOLHAS[tipo]));
-		const folhas = [];
-		querySnapshot.forEach((docSnap) => {
-			folhas.push({ id: docSnap.id, ...docSnap.data() });
-		});
-		return folhas;
+	/** Todas as folhas remotas (só o admin) */
+	listarTodasFolhas: async function () {
+		const snap = await getDocs(collection(db, COL_FOLHAS));
+		return snap.docs.map(d => d.data());
 	},
 
+	/**
+	 * Carrega as folhas partilhadas cujos IDs estão guardados neste dispositivo.
+	 * Remove da lista local as que já não existem.
+	 */
 	listarFolhaPartilhada: async function (listaId) {
-		if (!Array.isArray(listaId) || listaId.length === 0) {
-			return [];
-		}
+		if (!Array.isArray(listaId) || listaId.length === 0) return [];
 
 		const folhas = [];
 		for (const id of listaId) {
-			const folha = await this.carregarFolha("partilhada", id);
-			if (folha) {
-				folhas.push({ ...folha });
+			try {
+				const folha = await this.carregarFolha(id);
+				if (folha) folhas.push(folha);
+				else removerDaListaPartilhadas(id);
+			} catch (erro) {
+				console.error(`Erro ao carregar a folha ${id}:`, erro);
 			}
 		}
 		return folhas;
 	},
 
-
-	atualizarFolha: async function(folhaData) {
-		if (!TIPOS_FOLHAS[folhaData.tipo] || !folhaData.id) {
-			return null;
+	/**
+	 * Cria uma folha remota com um código de edição.
+	 * Grava a folha e o segredo no mesmo lote.
+	 */
+	criarFolhaRemota: async function (tipo, folha, codigo) {
+		if (!["partilhada", "publica"].includes(tipo)) throw new Error(`Tipo de folha inválido: ${tipo}`);
+		if (!codigo || codigo.trim().length < CODIGO_MINIMO) {
+			throw new Error(`O código tem de ter pelo menos ${CODIGO_MINIMO} caracteres.`);
 		}
 
-		const tipo = folhaData.tipo;
-		const id = folhaData.id;
+		const salt = AuthUtils.gerarSalt();
+		const chave = await AuthUtils.chaveDe(codigo.trim(), salt);
+		const verificador = await AuthUtils.verificadorDe(chave);
+		const dados = limparFolha({ ...folha, dataCriacao: null }, tipo, salt);
+
+		const lote = writeBatch(db);
+		lote.set(doc(db, COL_FOLHAS, dados.id), dados);
+		lote.set(doc(db, COL_SEGREDOS, dados.id), { verificador });
+		await lote.commit();
+
+		guardarCodigo(dados.id, codigo.trim());
+		return dados;
+	},
+
+	/**
+	 * Confirma um código escrevendo só a prova. Devolve true/false.
+	 */
+	validarCodigo: async function (folha, codigo) {
+		const chave = await AuthUtils.chaveDe(codigo, folha.codigoSalt);
+		try {
+			await setDoc(doc(db, COL_PROVAS, folha.id), { chave, nonce: AuthUtils.gerarNonce() });
+			return true;
+		} catch (erro) {
+			if (ehPermissaoNegada(erro)) return false;
+			throw erro;
+		}
+	},
+
+	/**
+	 * Garante que o utilizador pode editar a folha (admin, código guardado válido, ou código pedido).
+	 * Devolve { sucesso, admin_bypass?, codigo?, erro? }.
+	 */
+	autenticarFolha: async function (folha) {
+		if (this.isAdminAuthenticated()) return { sucesso: true, admin_bypass: true };
+
+		let codigo = obterCodigoGuardado(folha.id);
+		for (let tentativa = 0; tentativa < 3; tentativa++) {
+			if (!codigo) {
+				const introduzido = prompt("Insira o código de edição desta folha:");
+				if (!introduzido || !introduzido.trim()) return { sucesso: false, erro: "Código não fornecido" };
+				codigo = introduzido.trim();
+			}
+			try {
+				if (await this.validarCodigo(folha, codigo)) {
+					guardarCodigo(folha.id, codigo);
+					return { sucesso: true, codigo };
+				}
+			} catch (erro) {
+				console.error("Erro ao validar o código:", erro);
+				return { sucesso: false, erro: "Erro ao validar o código. Tente novamente." };
+			}
+			esquecerCodigo(folha.id);
+			codigo = null;
+			alert("Código incorreto.");
+		}
+		return { sucesso: false, erro: "Código incorreto" };
+	},
+
+	/**
+	 * Executa operações sobre uma folha remota, com a prova do código no mesmo lote.
+	 * `operacoes(lote)` acrescenta as escritas ao lote.
+	 * Devolve { sucesso, erro? }.
+	 */
+	_escreverComCodigo: async function (folha, operacoes) {
+		if (this.isAdminAuthenticated()) {
+			const lote = writeBatch(db);
+			operacoes(lote);
+			await lote.commit();
+			return { sucesso: true };
+		}
+
+		const tentarLote = async (codigo) => {
+			const chave = await AuthUtils.chaveDe(codigo, folha.codigoSalt);
+			const lote = writeBatch(db);
+			operacoes(lote);
+			lote.set(doc(db, COL_PROVAS, folha.id), { chave, nonce: AuthUtils.gerarNonce() });
+			await lote.commit();
+		};
+
+		// 1) Com o código guardado (caso normal: uma só escrita em lote)
+		const guardado = obterCodigoGuardado(folha.id);
+		if (guardado) {
+			try {
+				await tentarLote(guardado);
+				return { sucesso: true };
+			} catch (erro) {
+				if (!ehPermissaoNegada(erro)) throw erro;
+				// Recusado: o código guardado ainda é válido? Se sim, o problema é outro.
+				if (await this.validarCodigo(folha, guardado)) {
+					console.error("Escrita recusada pelas regras (código válido):", erro);
+					return { sucesso: false, erro: "A alteração foi recusada pelo servidor." };
+				}
+				esquecerCodigo(folha.id);
+			}
+		}
+
+		// 2) Sem código válido: pede-o (e confirma-o) e tenta de novo
+		const resultadoAuth = await this.autenticarFolha(folha);
+		if (!resultadoAuth.sucesso) return resultadoAuth;
+		if (resultadoAuth.admin_bypass) return this._escreverComCodigo(folha, operacoes);
 
 		try {
-			// Valida o código
-			const authResult = await this.authFolha(tipo, id);
-			if (!authResult || !authResult.sucesso) {
-                return false;
-            }
+			await tentarLote(resultadoAuth.codigo);
+			return { sucesso: true };
+		} catch (erro) {
+			if (!ehPermissaoNegada(erro)) throw erro;
+			console.error("Escrita recusada pelas regras (código válido):", erro);
+			return { sucesso: false, erro: "A alteração foi recusada pelo servidor." };
+		}
+	},
 
-			// Atualiza a folha
-			folhaData.dataModificacao = new Date().toISOString();
-			const docRef = doc(db, TIPOS_FOLHAS[tipo], id);
-			await updateDoc(docRef, folhaData);
-			return true;
+	atualizarFolha: async function (folhaData) {
+		if (!folhaData?.id || !["partilhada", "publica"].includes(folhaData.tipo)) {
+			return { sucesso: false, erro: "Folha inválida" };
+		}
+		try {
+			const dados = limparFolha(folhaData, folhaData.tipo, folhaData.codigoSalt);
+			return await this._escreverComCodigo(folhaData, (lote) => {
+				lote.set(doc(db, COL_FOLHAS, dados.id), dados);
+			});
 		} catch (error) {
 			console.error("Erro ao atualizar folha:", error);
-			return false;
+			return { sucesso: false, erro: "Erro ao guardar a folha." };
 		}
 	},
 
-	apagarFolha: async function(tipo, id) {
-		if (!TIPOS_FOLHAS[tipo] || !id) {
-			return null;
+	/**
+	 * Apaga uma folha remota: vai para bin-folhas no mesmo lote.
+	 */
+	apagarFolha: async function (folha) {
+		if (!folha?.id || !["partilhada", "publica"].includes(folha.tipo)) {
+			return { sucesso: false, erro: "Folha inválida" };
 		}
-
 		try {
-			// Valida o código
-			const authResult = await this.authFolha(tipo, id);
-            if (!authResult || !authResult.sucesso) {
-                return false;
-            }
-
-			// Apaga a folha
-			const docRef = doc(db, TIPOS_FOLHAS[tipo], id);
-			await deleteDoc(docRef);
-			return true;
+			const copia = { ...limparFolha(folha, folha.tipo, folha.codigoSalt), apagadaEm: new Date().toISOString() };
+			const resultado = await this._escreverComCodigo(folha, (lote) => {
+				lote.set(doc(db, COL_BIN_FOLHAS, folha.id), copia);
+				lote.delete(doc(db, COL_FOLHAS, folha.id));
+			});
+			if (resultado.sucesso) {
+				esquecerCodigo(folha.id);
+				removerDaListaPartilhadas(folha.id);
+			}
+			return resultado;
 		} catch (error) {
 			console.error("Erro ao apagar folha:", error);
-			return false;
+			return { sucesso: false, erro: "Erro ao apagar a folha." };
 		}
 	},
 
-	editarCodigoFolha: async function (tipo, id, novoCodigo) {
-		if (!TIPOS_FOLHAS[tipo]) {
-			return { sucesso: false, erro: "Tipo de folha inválido" };
+	/**
+	 * Muda o código de edição. Autoriza com o código atual (ou admin).
+	 * Devolve { sucesso, codigo?, novoSalt?, erro? }.
+	 */
+	alterarCodigo: async function (folha, novoCodigo) {
+		if (!novoCodigo || novoCodigo.trim().length < CODIGO_MINIMO) {
+			return { sucesso: false, erro: `O novo código tem de ter pelo menos ${CODIGO_MINIMO} caracteres.` };
 		}
-
-		// Valida se o novo código não está vazio
-		if (!novoCodigo || novoCodigo.trim().length < 4) {
-			return { sucesso: false, erro: "O novo código deve ter pelo menos 4 caracteres" };
-		}
+		const codigo = novoCodigo.trim();
 
 		try {
-			// Valida o código atual se a folha tem autenticação
-			const authResult = await this.authFolha(tipo, id);
-            if (!authResult || !authResult.sucesso) {
-                return { sucesso: false, erro: authResult?.erro || "Código atual incorreto" };
-            }
-
-			// Gera novo hash com novo salt
 			const novoSalt = AuthUtils.gerarSalt();
-			const novoHash = await AuthUtils.hashCodigo(novoCodigo.trim(), novoSalt);
+			const verificador = await AuthUtils.verificadorDe(await AuthUtils.chaveDe(codigo, novoSalt));
 
-			// Atualiza a folha
-			const docRef = doc(db, TIPOS_FOLHAS[tipo], id);
-			await updateDoc(docRef, {
-				codigoHash: novoHash,
-				codigoSalt: novoSalt,
-				dataModificacao: new Date().toISOString()
+			const resultado = await this._escreverComCodigo(folha, (lote) => {
+				lote.set(doc(db, COL_SEGREDOS, folha.id), { verificador });
+				lote.update(doc(db, COL_FOLHAS, folha.id), {
+					codigoSalt: novoSalt,
+					dataModificacao: new Date().toISOString()
+				});
 			});
+			if (!resultado.sucesso) return resultado;
 
-			// Atualiza o cache da sessão
-			sessionStorage.setItem(`folha-${id}`, novoCodigo.trim());
-
-			return { sucesso: true, mensagem: "Código alterado com sucesso" };
+			guardarCodigo(folha.id, codigo);
+			return { sucesso: true, codigo, novoSalt };
 		} catch (error) {
-			console.error("Erro ao editar código:", error);
-			return { sucesso: false, erro: "Erro ao alterar o código. Tenta novamente." };
+			console.error("Erro ao alterar código:", error);
+			return { sucesso: false, erro: "Erro ao alterar o código. Tente novamente." };
 		}
 	},
 
-	// ===== Função para mover folhas entre tipos =====
+	// ===== Mover folhas entre tipos =====
 
-	moverFolha: async function (tipoOrigem, tipoDestino, id) {
-		// Validar tipos
+	/**
+	 * Muda o tipo de uma folha. Nunca apaga a origem antes de o destino estar gravado.
+	 * Devolve { sucesso, folha?, erro? } — `folha` é a folha no novo tipo.
+	 */
+	moverFolha: async function (folha, tipoDestino) {
+		const tipoOrigem = folha.tipo;
 		const tiposValidos = ["privada", "partilhada", "publica"];
 		if (!tiposValidos.includes(tipoOrigem) || !tiposValidos.includes(tipoDestino)) {
-			throw new Error("Tipo de folha inválido");
+			return { sucesso: false, erro: "Tipo de folha inválido" };
 		}
+		if (tipoOrigem === tipoDestino) return { sucesso: true, folha };
 
-		// Não fazer nada se origem e destino são iguais
-		if (tipoOrigem === tipoDestino) {
-			return { id, codigo: null };
-		}
+		const admin = this.isAdminAuthenticated();
 
 		try {
-			let folha;
-			let codigo = null;
-
-			// Verifica Permissões
-			if (tipoOrigem === "partilhada") {
-				const authResult = await this.authFolha(tipoOrigem, id);
-				if (!authResult.sucesso) throw new Error("Autenticação falhou");
-
-				// Se não foi bypass de admin, usamos o código existente
-				if (!authResult.admin_bypass) {
-                    codigo = authResult.codigo;
-
-				} else {
-                    // Se for admin, o código original é desconhecido. 
-                    // Opcional: Podes pedir ao admin para definir um novo código se for mover para pública/partilhada
-                    if (tipoDestino !== "privada") {
-                        codigo = prompt("Sendo Admin, defina um novo código para esta folha no novo destino (mín. 4 carateres):");
-                    }
-                }
-			}
-			if (tipoOrigem === "publica" || tipoDestino === "publica") {
-				const authResult = await this.authAdmin();
-				if (!authResult.sucesso) alert("Autenticação falhou");
-
-				codigo = this.getCodigoFolha(id);
-			}
-
-			// Carregar folha da origem
+			// Privada → remota: cria na base de dados; só depois apaga a cópia local
 			if (tipoOrigem === "privada") {
-				folha = window.Cancioneiro.folhas.obter(id);
-				if (!folha) alert(`Folha privada ${id} não encontrada`);
-
-				// Pede ao utilizador para definir um código de edição para a folha
-				while (!codigo || codigo.trim().length < 4) {
-					codigo = prompt("Defina um código de edição para a folha (mínimo 4 caracteres):");
-					if (codigo === null) alert("Código não fornecido");
+				if (tipoDestino === "publica" && !admin) {
+					return { sucesso: false, erro: "Só o administrador pode tornar uma folha pública." };
 				}
-			} else { // tipoOrigem === PARTILHADA ou PÚBLICA
-				folha = await this.carregarFolha(tipoOrigem, id);
-				if (!folha) alert(`Folha ${id} não encontrada`);
+				const codigo = pedirNovoCodigo();
+				if (!codigo) return { sucesso: false, erro: "Operação cancelada." };
+
+				const remota = await this.criarFolhaRemota(tipoDestino, folha, codigo);
+				window.Cancioneiro.folhas.apagar(folha.id);
+				alert(`Folha ${tipoDestino === "publica" ? "pública" : "partilhada"} criada.\nCódigo de edição: ${codigo}\n(Fica também visível no painel de partilha.)`);
+				return { sucesso: true, folha: remota };
 			}
 
-			// Preparar dados para guardar no destino
-			const dadosNovo = folha;
-			dadosNovo.tipo = tipoDestino;
-			dadosNovo.dataModificacao = new Date().toISOString();
-
-			// Guardar no destino
-			if (tipoDestino === "privada") {
-				// Guardar em localStorage
-				dadosNovo.id = id;
-				delete dadosNovo.codigoHash;
-				delete dadosNovo.codigoSalt;
-				delete dadosNovo.codigoEdicao;
-				window.Cancioneiro.folhas.guardar(dadosNovo);
-			} else {
-				// Cria Folha no Firebase (partilhada ou pública)
-				this.criarFolha(tipoDestino, folha, codigo);
+			// Partilhada ↔ pública: só muda o campo tipo (admin)
+			if (tipoDestino !== "privada") {
+				if (!admin) return { sucesso: false, erro: "Só o administrador pode mudar entre partilhada e pública." };
+				await updateDoc(doc(db, COL_FOLHAS, folha.id), {
+					tipo: tipoDestino,
+					dataModificacao: new Date().toISOString()
+				});
+				return { sucesso: true, folha: { ...folha, tipo: tipoDestino } };
 			}
 
-			// Apagar da origem
-			if (tipoOrigem === "privada") {
-				window.Cancioneiro.folhas.apagar(id);
-			} else {
-				const docRef = doc(db, TIPOS_FOLHAS[tipoOrigem], id);
-				await deleteDoc(docRef);
-			}
+			// Remota → privada: copia localmente; só depois apaga a remota (vai para bin-folhas)
+			const local = { ...folha, tipo: "privada" };
+			delete local.codigoSalt;
+			delete local.codigoHash;
+			delete local.dataModificacao;
+			window.Cancioneiro.folhas.importar(local);
 
-			return { sucesso : true, codigo : codigo }; // Retorna ID e código gerado
+			const apagada = await this.apagarFolha(folha);
+			if (!apagada.sucesso) {
+				return {
+					sucesso: false,
+					erro: `A cópia privada foi criada, mas a folha remota não foi apagada: ${apagada.erro}`
+				};
+			}
+			return { sucesso: true, folha: window.Cancioneiro.folhas.obter(folha.id) };
 		} catch (error) {
 			console.error(`Erro ao mover folha de ${tipoOrigem} para ${tipoDestino}:`, error);
-			throw error;
+			return { sucesso: false, erro: error.message || "Erro desconhecido" };
 		}
 	},
 
 	// ===== Autenticação Admin =====
 
 	/**
-	 * Autentica como administrador com código
-	 * Email é sempre: admin@cancioneirogjb.com
-	 * Token armazenado em sessionStorage (expira ao fechar a tab)
+	 * Autentica como administrador. A sessão acaba ao fechar o separador ou ao fim de 8 horas.
 	 */
 	authAdmin: async function () {
-		// Verifica se já está autenticado nesta sessão
-		const adminToken = sessionStorage.getItem("adminToken");
-		if (adminToken && this.isAdminValid(adminToken)) {
+		if (this.isAdminAuthenticated()) {
 			return { sucesso: true, ja_autenticado: true };
 		}
 
-		// Pede apenas o código
 		const codigo = prompt("Código de administrador:");
 		if (!codigo) return { sucesso: false, erro: "Código não fornecido" };
 
 		try {
-			const email = "admin@cancioneirogjb.com";
+			await persistenciaPronta;
+			const cred = await signInWithEmailAndPassword(auth, EMAIL_ADMIN, codigo.trim());
+			if (cred.user.uid !== UID_ADMIN) {
+				await signOut(auth);
+				return { sucesso: false, erro: "Esta conta não é de administrador" };
+			}
+			const token = await cred.user.getIdTokenResult();
+			adminLoginEm = Date.parse(token.authTime);
+			agendarFimSessaoAdmin();
 
-			// Tenta autenticar com Firebase Auth
-			const userCredential = await signInWithEmailAndPassword(
-				auth,
-				email,
-				codigo.trim()
-			);
-
-			// Se chegou aqui, a autenticação funcionou
-			const user = userCredential.user;
-
-			// Gera um token único com timestamp
-			const adminToken = {
-				uid: user.uid,
-				email: user.email,
-				timestamp: new Date().getTime(),
-				token: Math.random().toString(36).substr(2)
-			};
-
-			// Armazena em sessionStorage (expira ao fechar a tab)
-			sessionStorage.setItem("adminToken", JSON.stringify(adminToken));
-			sessionStorage.setItem("adminEmail", user.email);
-
-			return {
-				sucesso: true,
-				mensagem: "Bem-vindo, administrador!",
-				usuario: user.email
-			};
+			return { sucesso: true, mensagem: "Bem-vindo, administrador!", usuario: cred.user.email };
 		} catch (error) {
 			console.error("Erro na autenticação admin:", error);
-
 			let mensagemErro = "Erro na autenticação";
-			if (error.code === "auth/user-not-found") {
-				mensagemErro = "Admin não encontrado";
-			} else if (error.code === "auth/wrong-password") {
+			if (["auth/wrong-password", "auth/invalid-credential", "auth/invalid-login-credentials"].includes(error.code)) {
 				mensagemErro = "Código incorreto";
+			} else if (error.code === "auth/user-not-found") {
+				mensagemErro = "Admin não encontrado";
 			}
-
 			return { sucesso: false, erro: mensagemErro };
 		}
 	},
 
 	/**
-	 * Verifica se o utilizador está autenticado como admin
+	 * Verifica se o utilizador está autenticado como admin (conta certa e login há menos de 8 h)
 	 */
 	isAdminAuthenticated: function () {
-		const adminToken = sessionStorage.getItem("adminToken");
-		if (!adminToken) return false;
-
-		try {
-			const token = JSON.parse(adminToken);
-			return this.isAdminValid(token);
-		} catch {
-			sessionStorage.removeItem("adminToken");
-			return false;
-		}
+		return Boolean(
+			auth.currentUser &&
+			auth.currentUser.uid === UID_ADMIN &&
+			adminLoginEm &&
+			Date.now() - adminLoginEm < DURACAO_ADMIN_MS
+		);
 	},
 
-	/**
-	 * Valida o token admin (duração: 8 horas)
-	 */
-	isAdminValid: function (adminToken) {
-		if (!adminToken) return false;
-
-		try {
-			const token = typeof adminToken === "string" ? JSON.parse(adminToken) : adminToken;
-			const agora = new Date().getTime();
-			const duracao = 8 * 60 * 60 * 1000; // 8 horas em ms
-
-			// Verifica se o token expirou
-			return (agora - token.timestamp) < duracao;
-		} catch {
-			return false;
-		}
-	},
-
-	/**
-	 * Desautentica o admin (faz logout)
-	 */
 	logoutAdmin: async function () {
 		try {
 			await signOut(auth);
-			sessionStorage.removeItem("adminToken");
-			//sessionStorage.removeItem("adminEmail");
+			adminLoginEm = null;
+			clearTimeout(temporizadorAdmin);
 			return { sucesso: true, mensagem: "Logout realizado com sucesso" };
 		} catch (error) {
 			console.error("Erro ao fazer logout:", error);
@@ -508,102 +627,7 @@ window.Cancioneiro.dbApi = {
 		}
 	},
 
-	/**
-	 * Retorna o email do admin autenticado (ou null)
-	 */
 	getAdminEmail: function () {
-		return sessionStorage.getItem("adminEmail");
-	},
-
-	// ===== Autenticação Folha Partilhada =====
-
-	/**
-	 * Autentica para uma folha partilhada específica
-	 * Armazena o código em sessionStorage (expira ao fechar a tab)
-	 */
-	authFolha: async function (tipo, id) {
-		if (!TIPOS_FOLHAS[tipo]) {
-            return { sucesso: false, erro: "Tipo de folha inválido" };
-        }
-
-		// 0. Tenta obter do cache de sessionStorage
-		const authCache = await this.isFolhaAuthenticated(tipo, id);
-		if (authCache.sucesso) {
-            return { sucesso: true, codigo: authCache.codigo };
-        }
-		
-		// 1. Verifica se está autenticado como Admin
-		if (this.isAdminAuthenticated()) {
-			return { sucesso: true, admin_bypass: true};
-		}
-
-		// 2. Se não tem em cache, pede ao utilizador
-		const codigo = prompt("Insira o código de autenticação para esta folha:");
-		if (!codigo || !codigo.trim()) {
-            return { sucesso: false, erro: "Código não fornecido" };
-        }
-
-		const codigoTrim = codigo.trim();
-
-		try {
-			// 3. Valida o código
-			if (await this._validarCodigo(tipo, id, codigoTrim)) {
-				// Armazena em sessionStorage (expira ao fechar a tab)
-				sessionStorage.setItem(`folha-${id}`, codigoTrim);
-				return { sucesso: true, codigo: codigoTrim };
-			}
-			return { sucesso: false, erro: "Código incorreto" };
-		} catch (error) {
-			console.error("Erro na autenticação da folha:", error);
-			return { sucesso: false, erro: "Erro ao autenticar. Tenta novamente." };
-		}
-	},
-
-	/**
-	 * Valida o código de uma folha partilhada
-	 * @param {any} tipo
-	 * @param {any} id
-	 * @param {any} codigo
-	 * @returns
-	 */
-	_validarCodigo: async function (tipo, id, codigo) {
-		// Carrega a folha
-		const folhaAtual = await this.carregarFolha(tipo, id);
-		if (!folhaAtual) {
-			return false;
-		}
-
-		// Valida o código
-		const isValido = await AuthUtils.validarCodigo(
-			codigo,
-			folhaAtual.codigoHash,
-			folhaAtual.codigoSalt
-		);
-
-		return isValido; // true ou false
-	},
-
-	/**
-	 * Verifica se a folha está autenticada em cache
-	 */
-	isFolhaAuthenticated: async function (tipo, id) {
-		const codigoCache = this.getCodigoFolha(id);
-		if (codigoCache) {
-			// Valida o código armazenado em cache
-			if (await this._validarCodigo(tipo, id, codigoCache)) {
-				return { sucesso: true, codigo: codigoCache };
-			}
-
-			// Se não é válido, remove do cache
-			sessionStorage.removeItem(`folha-${id}`);
-		}
-		return { sucesso: false, erro: "Folha não autenticada" };
-	},
-
-	/**
-	 * Retorna o código de edição da folha (ou null)
-	 */
-	getCodigoFolha: function (id) {
-		return sessionStorage.getItem(`folha-${id}`) || null;
+		return this.isAdminAuthenticated() ? auth.currentUser.email : null;
 	}
 };

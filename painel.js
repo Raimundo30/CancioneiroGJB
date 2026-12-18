@@ -283,4 +283,6 @@ function configurarPainelDefinicoes() {
 }
 
 document.addEventListener("painel-pronto", configurarPainelDefinicoes);
+// A sessão de admin é reposta pelo Firebase de forma assíncrona: atualiza botões e elementos .admin
+document.addEventListener("admin-alterado", configurarPainelDefinicoes);
 document.addEventListener("hashchange", configurarPainelDefinicoes);

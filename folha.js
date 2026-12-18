@@ -37,8 +37,11 @@ async function initFolha(folhaId) {
 		folhaCarregada = Cancioneiro.folhas.obter(folhaId);
 
 		if (!folhaCarregada) {
-			if (folhaCarregada = await window.Cancioneiro.dbApi.carregarFolha("publica", folhaId));
-			else if (folhaCarregada = await window.Cancioneiro.dbApi.carregarFolha("partilhada", folhaId));
+			try {
+				folhaCarregada = await window.Cancioneiro.dbApi.carregarFolha(folhaId);
+			} catch (erro) {
+				console.error("Erro ao carregar a folha:", erro);
+			}
 		}
 	}
 
@@ -48,6 +51,7 @@ async function initFolha(folhaId) {
 	}
 
 	estadoFolha.folha = folhaCarregada;
+	estadoFolha.momentoAtivo = 0;
 
 	if (estadoFolha.folha.tipo === "partilhada") {
 		const folhasPartilhadas = JSON.parse(localStorage.getItem(Cancioneiro.folhas.KEY_PARTILHADAS) || "[]");
@@ -442,7 +446,7 @@ async function abrirEditor() {
 	}
 
 	// Se for partilhada ou pública, pede autenticação
-	const resultado = await window.Cancioneiro.dbApi.authFolha(folha.tipo, folha.id);
+	const resultado = await window.Cancioneiro.dbApi.autenticarFolha(folha);
 
 	if (resultado.sucesso) {
 		navigate("/editor-folha", { id: folha.id });
@@ -485,7 +489,9 @@ async function abrirOverlayPartilha() {
 		painel.classList.remove("painel-fechado");
 	}
 
-	const _authFolha = await window.Cancioneiro.dbApi.isFolhaAuthenticated(folha.tipo, folha.id);
+	// Código guardado neste dispositivo (localStorage)
+	const codigoGuardado = folha.tipo !== "privada" ? window.Cancioneiro.dbApi.obterCodigoGuardado(folha.id) : null;
+	const _authFolha = { sucesso: Boolean(codigoGuardado), codigo: codigoGuardado };
 	const _authAdmin = window.Cancioneiro.dbApi.isAdminAuthenticated();
 
 
@@ -565,6 +571,7 @@ async function abrirOverlayPartilha() {
 											value="${_authFolha.codigo}">
 										<button id="btn-copiar-codigo" class="btn-secundario">Copiar</button>
 									</div>
+									<button id="btn-esquecer-codigo" class="btn-secundario">Esquecer código neste dispositivo</button>
 								</div>
 							` : ""}
 
@@ -619,25 +626,39 @@ async function ligarEventosPartilha() {
 		// QR Code
 		gerarQRCode(gerarLinkPartilha(folha.id));
 
-		// Secção de código de edição (se autenticado)
-		const _authFolha = await window.Cancioneiro.dbApi.isFolhaAuthenticated(folha.tipo, folha.id);
-		const _authAdmin = window.Cancioneiro.dbApi.isAdminAuthenticated();
+		// Secção de código de edição (se o código está guardado neste dispositivo)
+		const dbApi = window.Cancioneiro.dbApi;
+		const temCodigo = Boolean(dbApi.obterCodigoGuardado(folha.id));
+		const _authAdmin = dbApi.isAdminAuthenticated();
 
 		// Copiar código
-		if (_authFolha.sucesso) {
+		if (temCodigo) {
 			document.getElementById("btn-copiar-codigo")?.addEventListener("click", () => {
 				const input = document.getElementById("inp-codigo-edicao");
 				input.select();
 				document.execCommand("copy");
 				alert("Código copiado!");
 			});
+
+			document.getElementById("btn-esquecer-codigo")?.addEventListener("click", () => {
+				if (!confirm("Esquecer o código desta folha neste dispositivo? Vai ter de o introduzir de novo para editar.")) return;
+				dbApi.esquecerCodigo(folha.id);
+				abrirOverlayPartilha();
+			});
 		}
 		// Alterar código
-		if (_authFolha.sucesso || _authAdmin) {
+		if (temCodigo || _authAdmin) {
 			document.getElementById("btn-alterar-codigo")?.addEventListener("click", async () => {
-				const novoCodigo = prompt("Insira o novo código de edição (mínimo 4 caracteres):");
+				const novoCodigo = dbApi.pedirNovoCodigo("Novo código de edição");
 				if (novoCodigo === null) return;
-				await window.Cancioneiro.dbApi.editarCodigoFolha(folha.tipo, folha.id, novoCodigo);
+				const resultado = await dbApi.alterarCodigo(folha, novoCodigo);
+				if (resultado.sucesso) {
+					folha.codigoSalt = resultado.novoSalt;
+					alert(`Código alterado.\nNovo código: ${resultado.codigo}`);
+					abrirOverlayPartilha();
+				} else {
+					alert("Não foi possível alterar o código: " + (resultado.erro || "erro desconhecido"));
+				}
 			});
 		}
 
@@ -683,18 +704,26 @@ async function alterarTipoFolha(novoTipo) {
 	if (folha.tipo === novoTipo) return;
 
 	try {
-		const resultado = await window.Cancioneiro.dbApi.moverFolha(
-			folha.tipo,
-			novoTipo,
-			folha.id
-		);
+		const resultado = await window.Cancioneiro.dbApi.moverFolha(folha, novoTipo);
 
 		if (!resultado.sucesso) {
 			alert("Erro ao alterar tipo: " + (resultado.erro || "Desconhecido"));
 			return;
 		}
 
-		estadoFolha.folha.tipo = novoTipo;
+		// Mantém as preferências locais (verPaginas, transposições) na folha no novo tipo
+		const novaFolha = resultado.folha || { ...folha, tipo: novoTipo };
+		aplicarPrefsLocais(novaFolha, carregarPrefsLocais(novaFolha.id));
+		estadoFolha.folha = novaFolha;
+
+		// Partilhadas abertas neste dispositivo ficam na lista da página inicial
+		if (novoTipo === "partilhada") {
+			const lista = JSON.parse(localStorage.getItem(Cancioneiro.folhas.KEY_PARTILHADAS) || "[]");
+			if (!lista.includes(novaFolha.id)) {
+				lista.push(novaFolha.id);
+				localStorage.setItem(Cancioneiro.folhas.KEY_PARTILHADAS, JSON.stringify(lista));
+			}
+		}
 
 		// Se foi gerado um novo código, atualiza o estado
 		//if (resultado.codigo) {
@@ -717,6 +746,8 @@ function guardarCopiaPrivada() {
 	delete folhaClone.id;
 	delete folhaClone.codigoHash;
 	delete folhaClone.codigoSalt;
+	delete folhaClone.verPaginas;
+	delete folhaClone.ocultarMeta;
 	delete folhaClone.codigoEdicao;
 	delete folhaClone.dataCriacao;
 	delete folhaClone.dataModificacao;

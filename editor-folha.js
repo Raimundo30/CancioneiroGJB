@@ -41,8 +41,11 @@ async function initEditorFolha(folhaId) {
 		folhaCarregada = Cancioneiro.folhas.obter(folhaId);
 
 		if (!folhaCarregada) {
-			if (folhaCarregada = await window.Cancioneiro.dbApi.carregarFolha("publica", folhaId));
-			else if (folhaCarregada = await window.Cancioneiro.dbApi.carregarFolha("partilhada", folhaId));
+			try {
+				folhaCarregada = await window.Cancioneiro.dbApi.carregarFolha(folhaId);
+			} catch (erro) {
+				console.error("Erro ao carregar a folha:", erro);
+			}
 		}
 	}
 
@@ -52,7 +55,7 @@ async function initEditorFolha(folhaId) {
 	}
 
 	if (folhaCarregada.tipo !== "privada") {
-		const authResult = await window.Cancioneiro.dbApi.authFolha(folhaCarregada.tipo, folhaCarregada.id);
+		const authResult = await window.Cancioneiro.dbApi.autenticarFolha(folhaCarregada);
 		if (!authResult || !authResult.sucesso) {
 			alert(authResult?.erro || "Não foi possível autenticar esta folha.");
 			navigate("/folha", { id: folhaCarregada.id });
@@ -291,8 +294,10 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 			const canticoId = canticoDiv.dataset.canticoId;
 			const momentoId = canticoDiv.dataset.momentoId;
 			if (confirm("Remover este cântico da folha?")) {
-				Cancioneiro.folhas.removerCantico(folhaId, momentoId, canticoId);
-				estadoFolha.folha = Cancioneiro.folhas.obter(folhaId);
+				// Altera o estado em memória (funciona para privadas e remotas) e grava
+				const momento = estadoFolha.folha.momentos.find(m => m.id === momentoId);
+				if (!momento) return;
+				momento.canticos = momento.canticos.filter(c => c.canticoId !== canticoId);
 				gravarAlteracoes();
 				renderizarEditorFolha();
 			}
@@ -656,13 +661,17 @@ function inicializarCabecalhoEditorFolha() {
 
 	// Apagar folha
 	document.getElementById("btn-apagar-folha").addEventListener("click", async () => {
-		if (confirm("Tem a certeza que quer apagar esta folha? Esta ação não pode ser desfeita.")) {
-			if (estadoFolha.folha.tipo === "privada") {
+		const remota = estadoFolha.folha.tipo !== "privada";
+		const aviso = remota
+			? "Tem a certeza que quer apagar esta folha? Fica guardada na reciclagem (só o administrador a pode recuperar)."
+			: "Tem a certeza que quer apagar esta folha? Esta ação não pode ser desfeita.";
+		if (confirm(aviso)) {
+			if (!remota) {
 				Cancioneiro.folhas.apagar(folha.id);
 			} else {
-				const sucesso = await window.Cancioneiro.dbApi.apagarFolha(folha.tipo, folha.id);
-				if (!sucesso) {
-					alert("Não foi possível apagar a folha");
+				const resultado = await window.Cancioneiro.dbApi.apagarFolha(estadoFolha.folha);
+				if (!resultado.sucesso) {
+					alert("Não foi possível apagar a folha: " + (resultado.erro || "erro desconhecido"));
 					return;
 				}
 			}
