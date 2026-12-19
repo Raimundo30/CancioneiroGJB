@@ -6,6 +6,10 @@ async function renderCantico(canticoIdParam) {
 
 	const { params } = getRoute();
 	const canticoId = canticoIdParam || params.get("id");
+
+	// O índice (painel lateral) é criado de novo em cada página de cântico
+	document.getElementById("painel-indice")?.remove();
+	document.getElementById("overlay-indice")?.remove();
 	
 	app.innerHTML = `
 		<header class="header-grid">
@@ -34,7 +38,7 @@ async function renderCantico(canticoIdParam) {
 		<main id="cantico-conteudo">
 			<div class="btn-main btn-normal">
 				<!-- Componente de transposição -->
-				<transp-comp id="transp-comp" class="oculto"></transp-comp>
+				<transp-comp id="transp-comp" class="transp-comp oculto"></transp-comp>
 			</div>
 			<div id="cantico-letra"> <!-- Preenchido pelo cantico.js --> </div>
 		</main>
@@ -44,6 +48,7 @@ async function renderCantico(canticoIdParam) {
 }
 
 async function initCantico(canticoIdParam) {
+	const sinal = window.Cancioneiro.sinalPagina();
 	// Lê o id do cântico da URL (ex: cantico?id=001)
 	const { params } = getRoute();
 	const canticoId = canticoIdParam || params.get("id");
@@ -55,6 +60,7 @@ async function initCantico(canticoIdParam) {
 
 	// Carrega o índice do Firestore
 	const indice = await window.Cancioneiro.dbApi.carregarIndice();
+	if (sinal.aborted) return; // já se mudou de página
 	const meta   = indice.find(c => c.id === canticoId);
 
 	if (!meta) {
@@ -64,6 +70,7 @@ async function initCantico(canticoIdParam) {
 
 	// Carrega os detalhes do cântico do Firestore
 	const docData = await window.Cancioneiro.dbApi.carregarCantico(canticoId);
+	if (sinal.aborted) return;
 	if (!docData) {
 		document.getElementById("cantico-titulo").textContent = "Erro ao carregar ficheiro.";
 		return;
@@ -72,24 +79,25 @@ async function initCantico(canticoIdParam) {
 	// Faz parse
 	const dadosCantico = Cancioneiro.parser.parseChordPro(docData.conteudoChordPro);
 	const tomOriginal  = dadosCantico.meta.key || meta.tom;
-	const tomEl        = document.getElementById("cantico-tom");
 
+	aplicarVisibilidadeCantico();
 	preencheHeader(dadosCantico, meta, tomOriginal);
 	registaEventos(canticoId, indice);
 
 	// Renderiza a letra pela primeira vez
 	atualizaCantico(dadosCantico, canticoId, tomOriginal);
 
-	// Re-renderiza quando a preferência de mostrarAcordes ou a notação é alterada
+	// Re-renderiza quando a preferência de mostrarAcordes, a notação ou o que se vê é alterado
 	document.addEventListener("preferencia-alterada", () => {
+		aplicarVisibilidadeCantico();
 		atualizaCantico(dadosCantico, canticoId, tomOriginal);
-		tomEl.textContent = `Tom: ${converterAcorde(tomOriginal, Cancioneiro.preferencias.obter("notacao"))}`;
-	});
+		preencheHeader(dadosCantico, meta, tomOriginal);
+	}, { signal: sinal });
 
 	// Re-renderiza quando a transposição é alterada
 	document.addEventListener("transposicao-alterada", () => {
 		atualizaCantico(dadosCantico, canticoId, tomOriginal);
-	});
+	}, { signal: sinal });
 
 	// Botão voltar
 	document.getElementById("btn-voltar").addEventListener("click", () => {
@@ -130,9 +138,10 @@ function atualizaCantico(dadosCantico, canticoId, tomOriginal) {
 		? Cancioneiro.parser.converterAcorde(transporAcorde(tomOriginal, semitons), "latino")
 		: transporAcorde(tomOriginal, semitons);
 	const transp = document.getElementById("transp-comp");
+	if (!transp) return;
 	if (mostrarAcordes) {
 		transp.classList.remove("oculto");
-		const transpValor = transp.querySelector("span#spn-transp-valor");
+		const transpValor = transp.querySelector(".spn-transp-valor");
 		if (transpValor) {
 			transpValor.textContent = `${tomApresentado}`;
 		}
@@ -141,17 +150,22 @@ function atualizaCantico(dadosCantico, canticoId, tomOriginal) {
 	}
 
 	// Renderiza botão de Reset
-	const btnReset = transp?.querySelector("button#btn-transp-reset");
-	btnReset.disabled = semitons === 0;
+	const btnReset = transp?.querySelector(".btn-transp-reset");
+	if (btnReset) btnReset.disabled = semitons === 0;
 
 	// Renderiza cântico
 	container.innerHTML = renderizarCantico(dadosCantico, semitons);
 	
-	// Executa depois de renderizar
+	// Executa depois de renderizar (o "resize" é um só para toda a app: ver parser.js)
 	requestAnimationFrame(() => ajustarTamanhoLetra(container));
+}
 
-	// Atualiza se a janela for redimensionada
-	window.addEventListener('resize', () => ajustarTamanhoLetra(container));
+// O que se vê na página do cântico (menu "Mostrar"): uma escolha para todos os cânticos
+function aplicarVisibilidadeCantico() {
+	const ocultar = Cancioneiro.visibilidade.normalizar(
+		Cancioneiro.preferencias.obter("ocultarCantico"), "cantico") || [];
+	Cancioneiro.visibilidade.aplicar(ocultar);
+	return ocultar;
 }
 
 // -----------------------------------------------------------------------------
@@ -268,9 +282,9 @@ function registaEventos(canticoId, indice) {
 	// Transposição
 	const transpComp = document.getElementById("transp-comp");
 	requestAnimationFrame(() => {
-		btnTranspMais = transpComp?.querySelector("button#btn-transp-mais");
-		btnTranspMenos = transpComp?.querySelector("button#btn-transp-menos");
-		btnTranspReset = transpComp?.querySelector("button#btn-transp-reset");
+		const btnTranspMais = transpComp?.querySelector(".btn-transp-mais");
+		const btnTranspMenos = transpComp?.querySelector(".btn-transp-menos");
+		const btnTranspReset = transpComp?.querySelector(".btn-transp-reset");
 
 		if (!btnTranspMais || !btnTranspMenos || !btnTranspReset) return;
 	
@@ -301,7 +315,10 @@ function registaEventos(canticoId, indice) {
 
 function preencheHeader(dadosCantico, meta, tomOriginal) {
 	const canticoMeta = document.getElementById("cantico-meta");
+	if (!canticoMeta) return;
 	const notacao     = Cancioneiro.preferencias.obter("notacao");
+	const ocultar     = Cancioneiro.visibilidade.normalizar(
+		Cancioneiro.preferencias.obter("ocultarCantico"), "cantico") || [];
 
 	// Preenche o cabeçalho
 	const tituloEl = document.getElementById("cantico-titulo");
@@ -309,25 +326,25 @@ function preencheHeader(dadosCantico, meta, tomOriginal) {
 	document.title = dadosCantico.meta.title || meta.titulo;
 
 	const subtituloEl = document.getElementById("cantico-subtitulo");
-	if (dadosCantico.meta.subtitle || meta.subtitulo) {
-		subtituloEl.textContent = `${"(" + (dadosCantico.meta.subtitle || meta.subtitulo) + ")"}`;
-	}
-	
+	const subtitulo = dadosCantico.meta.subtitle || meta.subtitulo;
+	subtituloEl.textContent = subtitulo ? `(${subtitulo})` : "";
+
+	// Linha "autor · tom · categorias": só com o que está visível, para não sobrar nenhum " · "
 	const autorEl = document.getElementById("cantico-autor");
-	autorEl.textContent = dadosCantico.meta.author || meta.autor;
-	canticoMeta.appendChild(autorEl);
-	
 	const tomEl = document.getElementById("cantico-tom");
-	tomEl.textContent = `Tom: ${converterAcorde(tomOriginal, notacao)}`;
-	if (autorEl.textContent !== "" && tomEl.textContent !== "") {
-		canticoMeta.appendChild(document.createTextNode(" · "));
-	}
-	canticoMeta.appendChild(tomEl);
-	
 	const categoriasEl = document.getElementById("cantico-categorias");
-	categoriasEl.textContent = meta.categorias ? meta.categorias.join(" · ") : "";
-	if ((autorEl.textContent !== "" || tomEl.textContent !== "") && categoriasEl.textContent !== "") {
-		canticoMeta.appendChild(document.createTextNode(" · "));
+	autorEl.textContent = dadosCantico.meta.author || meta.autor || "";
+	tomEl.textContent = `Tom: ${converterAcorde(tomOriginal, notacao)}`;
+	categoriasEl.textContent = Array.isArray(meta.categorias) ? meta.categorias.join(" · ") : "";
+
+	// Os três elementos ficam sempre na página (escondidos ou não); os " · " só entre os visíveis
+	const nos = [];
+	let visiveis = 0;
+	for (const [chave, el] of [["autor", autorEl], ["tom", tomEl], ["categorias", categoriasEl]]) {
+		const visivel = el.textContent !== "" && !ocultar.includes(chave);
+		el.hidden = !visivel;
+		if (visivel && visiveis++ > 0) nos.push(document.createTextNode(" · "));
+		nos.push(el);
 	}
-	canticoMeta.appendChild(categoriasEl);
+	canticoMeta.replaceChildren(...nos);
 }

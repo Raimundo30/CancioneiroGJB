@@ -36,7 +36,7 @@ window.Cancioneiro.Pesquisa = class Pesquisa {
 		let html = `<button class="filtro-btn ${this.categoriasAtivas.size === 0 ? 'ativo' : ''}" data-acao="limpar">Todos</button>`;
 		
 		this.categoriasAtivas.forEach(cat => {
-			html += `<button class="filtro-btn ativo" data-acao="remover" data-categoria="${cat}">${cat} ✕</button>`;
+			html += `<button class="filtro-btn ativo" data-acao="remover" data-categoria="${escaparHtml(cat)}">${escaparHtml(cat)} ✕</button>`;
 		});
 
 		const disponiveis = this.categoriasOrd.filter(cat => !this.categoriasAtivas.has(cat));
@@ -46,7 +46,7 @@ window.Cancioneiro.Pesquisa = class Pesquisa {
 			<div class="filtro-dropdown-container">
 				<button class="filtro-btn filtro-mais">...</button>
 				<div class="filtro-dropdown dropdown oculto" style="max-height: 250px; overflow-y: auto;">
-					${disponiveis.map(cat => `<div class="filtro-drop-item" data-acao="adicionar" data-categoria="${cat}">${cat}</div>`).join('')}
+					${disponiveis.map(cat => `<div class="filtro-drop-item" data-acao="adicionar" data-categoria="${escaparHtml(cat)}">${escaparHtml(cat)}</div>`).join('')}
 				</div>
 			</div>`;
 		}
@@ -84,11 +84,12 @@ window.Cancioneiro.Pesquisa = class Pesquisa {
 			this.renderizarLista();
 		});
 
+		// Sai sozinho ao mudar de página (ver router.js)
 		document.addEventListener('click', (e) => {
 			if (this.dropdown && !this.dropdown.contains(e.target) && e.target !== this.btnMais) {
 				this.dropdown.classList.add('oculto');
 			}
-		});
+		}, { signal: window.Cancioneiro.sinalPagina?.() });
 	}
 
 	renderizarLista() {
@@ -145,14 +146,16 @@ window.Cancioneiro.Pesquisa = class Pesquisa {
 			const li = document.createElement("li");
 			li.className = "pesquisa-item";
 			li.id = "pesquisa-item-" + cantico.id;
+			// Ordena uma cópia: não mexe na ordem das categorias do índice
+			const categorias = [...(cantico.categorias || [])].sort();
 			
 			li.innerHTML = `
 				<div class="pesquisa-info">
-					<span class="pesquisa-titulo">${cantico.titulo}  ${cantico.subtitulo ? '(' + cantico.subtitulo + ')' : ''}</span>
+					<span class="pesquisa-titulo">${escaparHtml(cantico.titulo)}  ${cantico.subtitulo ? '(' + escaparHtml(cantico.subtitulo) + ')' : ''}</span>
 					<span class="pesquisa-meta">
-						${(cantico.autor) ? cantico.autor + ' · ' : ''}										<!-- Pode não ter autor      -->
-						Tom: ${tomApresentado}																<!-- Tem sempre tom          -->
-						${cantico.categorias.length > 0 ? ' · ' + cantico.categorias.sort().join(", ") : ''}		<!-- Pode não ter categorias -->
+						${(cantico.autor) ? escaparHtml(cantico.autor) + ' · ' : ''}										<!-- Pode não ter autor      -->
+						Tom: ${escaparHtml(tomApresentado)}																<!-- Tem sempre tom          -->
+						${categorias.length > 0 ? ' · ' + escaparHtml(categorias.join(", ")) : ''}		<!-- Pode não ter categorias -->
 					</span>
 				</div>
 			`;

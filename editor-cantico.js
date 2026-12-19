@@ -129,16 +129,18 @@ async function initEditorCantico(canticoId) {
 	// Botão voltar
 	document.getElementById("btn-voltar").addEventListener("click", () => {
 		if (canticoId) navigate("/cantico", { id: canticoId });
-		else navigate("/home"); 
+		else navigate("/"); 
 	});
 
 	// --- GUARDAR CÂNTICO (botão do cabeçalho e botão da pré-visualização) ---
 	document.getElementById("btn-guardar")?.addEventListener("click", pedirGuardar);
 	document.getElementById("btn-guardar-topo")?.addEventListener("click", pedirGuardar);
 
+	const sinal = window.Cancioneiro.sinalPagina();
 	let indice;
 	try {
 		indice = await window.Cancioneiro.dbApi.carregarIndice();
+		if (sinal.aborted) return; // já se mudou de página
 	} catch (erro) {
 		console.error("Erro ao carregar o índice:", erro);
 		mostrarErroEditor("Não foi possível carregar os dados. Verifique a ligação e tente outra vez.");
@@ -150,7 +152,8 @@ async function initEditorCantico(canticoId) {
 
 	if (canticoId) {
 		// Se o cântico não carregar, não se mostra o editor (não pode haver nada para gravar)
-		if (!(await carregarDadosCantico(canticoId, indice))) return;
+		const carregado = await carregarDadosCantico(canticoId, indice);
+		if (sinal.aborted || !carregado) return;
 		renderizarBlocosLetra();
 	} else {
 		renderizarCategorias();
@@ -162,7 +165,7 @@ async function initEditorCantico(canticoId) {
 	window.Cancioneiro.protegerSaida(haAlteracoesNoEditor);
 
 	document.addEventListener("preferencia-alterada", (e) => {
-		if (e.detail.chave === "notacao") {
+		if (e.detail?.chave === "notacao") {
 			const inputTom = document.getElementById("edit-tom");
 			if (inputTom && inputTom.value.trim()) {
 				inputTom.value = window.Cancioneiro.parser.converterAcorde(inputTom.value.trim(), e.detail.valor);
@@ -172,7 +175,7 @@ async function initEditorCantico(canticoId) {
 			// Força o redesenho dos acordes virtuais e botões com a nova notação
 			renderizarBlocoAcordes();
 		}
-	});
+	}, { signal: sinal });
 
 	// Google Analytics: envia evento de page_view do editor
 	if (window.gtag) {
@@ -324,8 +327,8 @@ function renderizarCategorias() {
 	const containerSelecionadas = document.getElementById("categorias-selecionadas");
 	containerSelecionadas.innerHTML = canticoCats.map(cat => `
 		<div class="tag-categoria">
-			<span>${cat}</span>
-			<span class="tag-remover" data-cat="${cat}">✕</span>
+			<span>${escaparHtml(cat)}</span>
+			<span class="tag-remover" data-cat="${escaparHtml(cat)}">✕</span>
 		</div>
 	`).join("");
 
@@ -339,7 +342,7 @@ function renderizarCategorias() {
 	);
 
 	containerSugestoes.innerHTML = disponiveis.map(cat => `
-		<div class="tag-sugestao" data-cat="${cat}">+ ${cat}</div>
+		<div class="tag-sugestao" data-cat="${escaparHtml(cat)}">+ ${escaparHtml(cat)}</div>
 	`).join("");
 
 	containerSugestoes.querySelectorAll(".tag-sugestao").forEach(btn => {
@@ -572,7 +575,7 @@ function renderizarBlocosLetra() {
 					<option value="instrumental" ${sec.type === "instrumental" ? "selected" : ""}>Instrumental</option>
 				</select>
 				<div class="bloco-label-container">
-					<input type="text" class="bloco-label-input" value="${sec.label}" data-idx="${idx}">
+					<input type="text" class="bloco-label-input" value="${escaparHtml(sec.label)}" data-idx="${idx}">
 				</div>
 				<div class="btn-main btn-transparente" style="margin-left: auto;">
 					<button class="btn-mover-bloco-cima" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''}>↑</button>
@@ -581,7 +584,7 @@ function renderizarBlocosLetra() {
 				</div>
 			</div>
 			<div class="bloco-editor-body">
-				<textarea class="bloco-textarea" data-idx="${idx}" placeholder="Insira a letra...">${textoLimpo}</textarea>
+				<textarea class="bloco-textarea" data-idx="${idx}" placeholder="Insira a letra...">${escaparHtml(textoLimpo)}</textarea>
 			</div>
 		`;
 		container.appendChild(div);
@@ -683,7 +686,7 @@ function inicializarNavAcordes() {
 			if (!dropdown.classList.contains("oculto")) { dropdown.classList.add("oculto"); return; }
 			dropdown.innerHTML = canticoCache.sections.map((sec, idx) => `
 				<li class="filtro-drop-item ${idx === acordesBlocoAtual ? 'ativo' : ''}" data-idx="${idx}">
-					${sec.label || "(Sem etiqueta)"}
+					${escaparHtml(sec.label || "(Sem etiqueta)")}
 				</li>
 			`).join("");
 			dropdown.classList.remove("oculto");
@@ -701,7 +704,7 @@ function inicializarNavAcordes() {
 		} else if (e.target.id !== "btn-indice" && !dropdown.contains(e.target)) {
 			dropdown.classList.add("oculto");
 		}
-	});
+	}, { signal: window.Cancioneiro.sinalPagina() });
 }
 
 function renderizarBlocoAcordes() {
@@ -755,7 +758,7 @@ function renderizarBlocoAcordes() {
 				const dChord = ac.acorde
 					? window.Cancioneiro.parser.converterAcorde(ac.acorde, notacao)
 					: '\u00A0';
-				html += `<span class="token token-acorde-edit" data-li="${li}" data-pos="${idx}" data-chord="${ac.acorde || ''}" data-char=""><span class="acorde" draggable="true">${dChord}</span></span>`;
+				html += `<span class="token token-acorde-edit" data-li="${li}" data-pos="${idx}" data-chord="${escaparHtml(ac.acorde)}" data-char=""><span class="acorde" draggable="true">${escaparHtml(dChord)}</span></span>`;
 			});
 			html += `<button class="btn-normal btn-add-acorde" data-li="${li}" title="Adicionar acorde">+</button>`;
 			html += `</div>`;
@@ -821,14 +824,13 @@ function renderizarBlocoAcordes() {
 		}
 
 		const cl = chord ? '' : 'acorde-vazio';
-		const cSafe = char.replace(/"/g, '&quot;');
-		return `<span class="token token-acorde-edit" data-li="${li}" data-pos="${pos}" data-chord="${chord || ''}" data-char="${cSafe}"><span class="acorde ${cl}" draggable="${!!chord}">${dChord}</span><span class="silaba">${dChar}</span></span>`;	
+		return `<span class="token token-acorde-edit" data-li="${li}" data-pos="${pos}" data-chord="${escaparHtml(chord)}" data-char="${escaparHtml(char)}"><span class="acorde ${cl}" draggable="${!!chord}">${escaparHtml(dChord)}</span><span class="silaba">${escaparHtml(dChar)}</span></span>`;	
 	}
 
 	let html = "";
 	(sec.linhas || []).forEach((linha, li) => {
 		if (linha === null) { html += '<div class="linha-vazia"></div>'; return; }
-		if (linha.isComment) { html += `<div class="linha-comentario">${linha.textoLivre}</div>`; return; }
+		if (linha.isComment) { html += `<div class="linha-comentario">${escaparHtml(linha.textoLivre)}</div>`; return; }
 
 		html += '<div class="linha-letra">';
 		
@@ -1029,7 +1031,7 @@ function ligarEventosAcordes(area) {
 		const modal = document.createElement("div");
 		modal.className = "modal-inserir-acorde";
 		modal.id = "input-acorde-ativo";
-		modal.innerHTML = `<input type="text" value="${editChord}" placeholder="Acorde">`;
+		modal.innerHTML = `<input type="text" value="${escaparHtml(editChord)}" placeholder="Acorde">`;
 		
 		tokenInfo.appendChild(modal);
 		const input = modal.querySelector("input");

@@ -8,7 +8,8 @@ window.Cancioneiro.estadoFolha = window.Cancioneiro.estadoFolha || {
 	canticosCache: {},
 	momentoAtivo: 0,
 	verPaginas: false,
-	ocultarMeta: false
+	ocultarLocal: null,	// menu "Mostrar": escolha deste dispositivo para a folha aberta (null = predefinição da folha)
+	tonsDaFolha: {}		// tons definidos no editor da folha (para o "Repor" da transposição)
 };
 
 function obterEstadoFolha() {

@@ -8,7 +8,8 @@ window.Cancioneiro.preferencias = (function () {
 		notacao: "anglo",
 		idioma: "pt",
 		mostrarAcordes: true,	// ← novo, guardado em sessionStorage
-		ordemFolhas: "data"		// "data" ou "alfa"
+		ordemFolhas: "data",	// "data" ou "alfa"
+		ocultarCantico: []		// o que está escondido na página do cântico (menu "Mostrar")
 	};
 
 	// --- Preferências globais (localStorage) ---
@@ -89,4 +90,61 @@ window.Cancioneiro.preferencias = (function () {
 		resetarTransposicao
 	};
 
+})();
+
+// -----------------------------------------------------------------------------
+// Menu "Mostrar": o que se vê ou esconde na folha e no cântico (além da letra e acordes)
+// Esconder é só visual: a página põe classes "ocultar-<opção>" no #app e o style.css esconde.
+// -----------------------------------------------------------------------------
+window.Cancioneiro.visibilidade = (function () {
+
+	const OPCOES = {
+		folha: [
+			["cabecalho", "Data e notas da folha"],
+			["momento", "Nome do momento"],
+			["titulo", "Nome do cântico"],
+			["autor", "Autor"],
+			["tom", "Tom"],
+			["categorias", "Categorias"],
+			["notas", "Notas do cântico na folha"],
+			["seccoes", "Etiquetas das secções (Refrão, Estrofe…)"],
+			["comentarios", "Comentários do cântico"],
+			["abrir", "Botão \u201cAbrir cântico\u201d (\u2197)"]
+		],
+		cantico: [
+			["subtitulo", "Subtítulo"],
+			["autor", "Autor"],
+			["tom", "Tom"],
+			["categorias", "Categorias"],
+			["seccoes", "Etiquetas das secções (Refrão, Estrofe…)"],
+			["comentarios", "Comentários do cântico"]
+		]
+	};
+
+	// Numa folha sem predefinição: autor e categorias escondidos (como antes desta opção existir)
+	const OCULTAS_FOLHA_POR_OMISSAO = ["autor", "categorias"];
+
+	const TODAS = new Set([...OPCOES.folha, ...OPCOES.cantico].map(([chave]) => chave));
+
+	/** Lista válida, sem repetidos e só com opções conhecidas do tipo ("folha" ou "cantico") */
+	function normalizar(lista, tipo) {
+		if (!Array.isArray(lista)) return null;
+		const validas = new Set(OPCOES[tipo].map(([chave]) => chave));
+		return [...new Set(lista.filter(chave => validas.has(chave)))];
+	}
+
+	function limpar() {
+		const app = document.getElementById("app");
+		if (!app) return;
+		[...app.classList].filter(c => c.startsWith("ocultar-")).forEach(c => app.classList.remove(c));
+	}
+
+	function aplicar(lista) {
+		limpar();
+		const app = document.getElementById("app");
+		if (!app) return;
+		(lista || []).forEach(chave => { if (TODAS.has(chave)) app.classList.add(`ocultar-${chave}`); });
+	}
+
+	return { OPCOES, OCULTAS_FOLHA_POR_OMISSAO, normalizar, aplicar, limpar };
 })();

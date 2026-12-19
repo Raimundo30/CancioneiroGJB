@@ -32,6 +32,7 @@ async function renderFolha(folhaId) {
 async function initFolha(folhaId) {
 	let folhaCarregada = null;
 	const estadoFolha = obterEstadoFolha();
+	const sinal = window.Cancioneiro.sinalPagina();
 
 	if (folhaId) {
 		folhaCarregada = Cancioneiro.folhas.obter(folhaId);
@@ -44,6 +45,7 @@ async function initFolha(folhaId) {
 			}
 		}
 	}
+	if (sinal.aborted) return; // já se mudou de página
 
 	if (!folhaCarregada) {
 		document.getElementById("folha-titulo").textContent = "Folha não encontrada ou link inválido.";
@@ -66,20 +68,26 @@ async function initFolha(folhaId) {
 		}
 	}
 
-	// 🆕 Carregar preferências locais
+	// Tons definidos no editor da folha: é para eles que o "Repor" da transposição volta
+	guardarTonsDaFolha(estadoFolha.folha);
+
+	// Preferências deste dispositivo para esta folha (transposições, ver por página, o que se vê)
 	const prefsLocais = carregarPrefsLocais(folhaId);
 	aplicarPrefsLocais(estadoFolha.folha, prefsLocais);
 
 	estadoFolha.indice = await carregarIndice();
+	if (sinal.aborted) return;
 
 	inicializarCabecalhoFolha();
+	aplicarVisibilidadeFolha();
 	await renderizarFolha();
+	if (sinal.aborted) return;
 
-	document.addEventListener("preferencia-alterada", () => renderizarFolha());
+	document.addEventListener("preferencia-alterada", () => renderizarFolha(), { signal: sinal });
 
 	// Botão voltar
 	document.getElementById("btn-voltar").addEventListener("click", () => {
-		navigate("/home");
+		navigate("/");
 	});
 
 	if (window.gtag) {
@@ -123,31 +131,55 @@ function guardarPrefsLocais(folha) {
 	}
 }
 
+// Tom definido no editor da folha (0 = tom original do cântico)
+function chaveTom(momentoId, canticoId) {
+	return `${momentoId}|${canticoId}`;
+}
+
+function guardarTonsDaFolha(folha) {
+	const estadoFolha = obterEstadoFolha();
+	estadoFolha.tonsDaFolha = {};
+	folha.momentos.forEach(momento => {
+		momento.canticos.forEach(entrada => {
+			estadoFolha.tonsDaFolha[chaveTom(momento.id, entrada.canticoId)] = entrada.tom || 0;
+		});
+	});
+}
+
+function tomDaFolha(momentoId, canticoId) {
+	return obterEstadoFolha().tonsDaFolha?.[chaveTom(momentoId, canticoId)] || 0;
+}
+
 function extrairPrefsAtuals(folha) {
+	const estadoFolha = obterEstadoFolha();
 	const prefs = {
 		verPaginas: folha.verPaginas || false,
-		ocultarMeta: folha.ocultarMeta || false,
 		transposicoes: {}
 	};
 
+	// Só se guarda o tom quando é diferente do que o editor da folha definiu
 	folha.momentos.forEach(momento => {
 		momento.canticos.forEach(cantico => {
-			if (cantico.tom !== undefined && cantico.tom !== 0) {
-				prefs.transposicoes[cantico.canticoId] = cantico.tom;
+			if ((cantico.tom || 0) !== tomDaFolha(momento.id, cantico.canticoId)) {
+				prefs.transposicoes[cantico.canticoId] = cantico.tom || 0;
 			}
 		});
 	});
+
+	// O que este dispositivo escolheu ver nesta folha (sem escolha: usa a predefinição da folha)
+	if (Array.isArray(estadoFolha.ocultarLocal)) {
+		prefs.ocultar = estadoFolha.ocultarLocal;
+	}
 
 	return prefs;
 }
 
 function aplicarPrefsLocais(folha, prefs) {
+	const estadoFolha = obterEstadoFolha();
 	if (prefs.verPaginas !== undefined) {
 		folha.verPaginas = prefs.verPaginas;
 	}
-	if (prefs.ocultarMeta !== undefined) {
-		folha.ocultarMeta = prefs.ocultarMeta;
-	}
+	estadoFolha.ocultarLocal = Cancioneiro.visibilidade.normalizar(prefs.ocultar, "folha");
 
 	if (prefs.transposicoes) {
 		folha.momentos.forEach(momento => {
@@ -160,6 +192,32 @@ function aplicarPrefsLocais(folha, prefs) {
 	}
 }
 
+// --- Menu "Mostrar" na folha ---
+
+// O que a folha esconde por omissão (definido no editor da folha, igual para todos)
+function predefinicaoOcultarFolha(folha) {
+	return Cancioneiro.visibilidade.normalizar(folha?.ocultar, "folha")
+		?? [...Cancioneiro.visibilidade.OCULTAS_FOLHA_POR_OMISSAO];
+}
+
+// O que está escondido agora neste dispositivo
+function ocultarAtualFolha() {
+	const estadoFolha = obterEstadoFolha();
+	return estadoFolha.ocultarLocal ?? predefinicaoOcultarFolha(estadoFolha.folha);
+}
+
+// lista = escolha deste dispositivo; null = voltar à predefinição da folha ("Repor")
+function definirOcultarFolha(lista) {
+	const estadoFolha = obterEstadoFolha();
+	estadoFolha.ocultarLocal = lista === null ? null : Cancioneiro.visibilidade.normalizar(lista, "folha");
+	guardarPrefsLocais(estadoFolha.folha);
+	aplicarVisibilidadeFolha();
+}
+
+function aplicarVisibilidadeFolha() {
+	Cancioneiro.visibilidade.aplicar(ocultarAtualFolha());
+}
+
 // -----------------------------------------------------------------------------
 // SECÇÃO 2: Carregamento de dados
 // -----------------------------------------------------------------------------
@@ -169,17 +227,23 @@ function aplicarPrefsLocais(folha, prefs) {
 // SECÇÃO 3: Renderização da folha (modo apresentação)
 // -----------------------------------------------------------------------------
 
+let _desenhoFolhaAtual = 0;
+
 async function renderizarFolha() {
 	const estadoFolha = obterEstadoFolha();
 	const conteudo = document.getElementById("folha-conteudo");
+	if (!conteudo || !estadoFolha.folha) return; // a página já não está aberta
 	const notacao = Cancioneiro.preferencias.obter("notacao");
 	const mostrarAcordes = Cancioneiro.preferencias.obter("mostrarAcordes");
-	conteudo.innerHTML = "";
+
+	// Se começar outro desenho enquanto este espera pelos cânticos, este desiste
+	const desenho = ++_desenhoFolhaAtual;
+	const novoConteudo = document.createDocumentFragment();
 
 	const folha = estadoFolha.folha;
 	const verPaginas = folha.verPaginas === true;
 
-	const navComp = document.getElementById("nav-comp .VerPaginas");
+	const navComp = document.getElementById("nav-comp");
 	if (navComp) {
 		if (verPaginas) {
 			navComp.classList.remove("oculto");
@@ -204,12 +268,13 @@ async function renderizarFolha() {
 		// --- Cabeçalho do momento (sem botões de edição) ---
 		const cabMomento = document.createElement("div");
 		cabMomento.className = "folha-momento-cabecalho";
-		cabMomento.innerHTML = `<h2 class="folha-momento-titulo">${momento.label}</h2>`;
+		cabMomento.innerHTML = `<h2 class="folha-momento-titulo">${escaparHtml(momento.label)}</h2>`;
 		secDiv.appendChild(cabMomento);
 
 		// --- Cânticos do momento ---
 		for (const entrada of momento.canticos) {
 			const canticoData = await carregarCantico(entrada.canticoId);
+			if (desenho !== _desenhoFolhaAtual) return;
 			if (!canticoData) continue;
 
 			const { meta, dados } = canticoData;
@@ -232,19 +297,24 @@ async function renderizarFolha() {
 			canticoDiv.dataset.canticoId = entrada.canticoId;
 			canticoDiv.dataset.momentoId = momento.id;
 
+			const autor = dados.meta.author || meta.autor;
+			const categorias = Array.isArray(meta.categorias) ? meta.categorias : [];
+
 			canticoDiv.innerHTML = `
 				<div class="folha-cantico-cabecalho">
 					<div class="folha-cantico-info">
-						<span class="folha-cantico-titulo">${dados.meta.title || meta.titulo}</span>
-						<span class="folha-cantico-tom">Tom: ${tomTexto}</span>
-						${entrada.notas ? `<span class="folha-cantico-notas">${entrada.notas}</span>` : ""}
+						<span class="folha-cantico-titulo">${escaparHtml(dados.meta.title || meta.titulo)}</span>
+						${autor ? `<span class="folha-cantico-autor">${escaparHtml(autor)}</span>` : ""}
+						<span class="folha-cantico-tom">Tom: ${escaparHtml(tomTexto)}</span>
+						${categorias.length ? `<span class="folha-cantico-categorias">${escaparHtml(categorias.join(" · "))}</span>` : ""}
+						${entrada.notas ? `<span class="folha-cantico-notas">${escaparHtml(entrada.notas)}</span>` : ""}
 					</div>
 					<div class="btn-main btn-normal">
 						${mostrarAcordes ? `
-							<transp-comp id="transp-comp"></transp-comp>
+							<transp-comp class="transp-comp"></transp-comp>
 						` : ""}
-						
-						<button type="button" class="btn-abre-cantico" data-cantico-id="${entrada.canticoId}" title="Abrir cântico">↗</button>
+
+						<button type="button" class="btn-abre-cantico" data-cantico-id="${escaparHtml(entrada.canticoId)}" title="Abrir cântico">↗</button>
 					</div>
 				</div>
 				<div class="cantico-letra">${letra}</div>
@@ -252,14 +322,12 @@ async function renderizarFolha() {
 			secDiv.appendChild(canticoDiv);
 		}
 
-		const container = secDiv.querySelector(".cantico-letra");
-		if (container) {
-			requestAnimationFrame(() => ajustarTamanhoLetra(container));
-			window.addEventListener('resize', () => ajustarTamanhoLetra(container));
-		}
-
-		conteudo.appendChild(secDiv);
+		novoConteudo.appendChild(secDiv);
 	}
+
+	conteudo.replaceChildren(novoConteudo);
+	// Ajusta o tamanho de TODOS os cânticos (antes só o 1.º de cada momento)
+	requestAnimationFrame(ajustarTodasAsLetras);
 
 	ligarEventos(momentosFiltrados);
 
@@ -284,7 +352,7 @@ function ligarEventos(momentosFiltrados) {
 
 	const estadoFolha = obterEstadoFolha();
 	// Transposição inline
-	document.querySelectorAll("#btn-transp-menos").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-transp-menos").forEach(btn => {
 		const canticoDiv = btn.closest(".folha-cantico");
 		btn.addEventListener("click", () => {
 			const canticoId = canticoDiv.dataset.canticoId;
@@ -297,7 +365,7 @@ function ligarEventos(momentosFiltrados) {
 		});
 	});
 
-	document.querySelectorAll("#spn-transp-valor").forEach(spn => {
+	document.querySelectorAll("#folha-conteudo .spn-transp-valor").forEach(spn => {
 		const canticoDiv = spn.closest(".folha-cantico");
 		const canticoId = canticoDiv.dataset.canticoId;
 		const momentoId = canticoDiv.dataset.momentoId;
@@ -314,7 +382,7 @@ function ligarEventos(momentosFiltrados) {
 		}
 	});
 
-	document.querySelectorAll("#btn-transp-mais").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-transp-mais").forEach(btn => {
 		const canticoDiv = btn.closest(".folha-cantico");
 		btn.addEventListener("click", () => {
 			const canticoId = canticoDiv.dataset.canticoId;
@@ -327,20 +395,18 @@ function ligarEventos(momentosFiltrados) {
 		});
 	});
 
-	document.querySelectorAll("#btn-transp-reset").forEach(btn => {
+	// "Repor" volta ao tom definido no editor da folha (não ao tom original do cântico)
+	document.querySelectorAll("#folha-conteudo .btn-transp-reset").forEach(btn => {
 		const canticoDiv = btn.closest(".folha-cantico");
 		const canticoId = canticoDiv.dataset.canticoId;
 		const momentoId = canticoDiv.dataset.momentoId;
 		const entrada = obterEntrada(momentoId, canticoId);
 		if (!entrada) return;
-		const semitons = entrada.tom || 0;
-		btn.disabled = semitons === 0;
+		btn.disabled = (entrada.tom || 0) === tomDaFolha(momentoId, canticoId);
 		btn.addEventListener("click", () => {
-			const canticoId = canticoDiv.dataset.canticoId;
-			const momentoId = canticoDiv.dataset.momentoId;
 			const entrada = obterEntrada(momentoId, canticoId);
 			if (!entrada) return;
-			entrada.tom = 0;
+			entrada.tom = tomDaFolha(momentoId, canticoId);
 			guardarPrefsLocais(estadoFolha.folha);
 			renderizarFolha();
 		});
@@ -351,7 +417,7 @@ function ligarEventos(momentosFiltrados) {
 		btn.addEventListener("click", () => {
 			const canticoId = btn.dataset.canticoId;
 			// Abrir o cântico em uma nova aba
-			window.open(`#/cantico?id=${canticoId}`, "_blank");
+			window.open(`#/cantico?id=${encodeURIComponent(canticoId)}`, "_blank");
 			// navigate("/cantico", { id: canticoId });
 		});
 	});
@@ -409,7 +475,7 @@ function atualizarNavegacao(momentosFiltrados) {
 				if (!navDropdown.contains(e.target) && e.target !== btnIndice) {
 					navDropdown.classList.add("oculto");
 				}
-			});
+			}, { signal: window.Cancioneiro.sinalPagina() });
 		}
 
 		navDropdown.innerHTML = "";
@@ -551,7 +617,7 @@ async function abrirOverlayPartilha() {
 							<label>Link:</label>
 							<div class="link-container">
 								<input type="text" id="inp-link-partilha" readonly 
-									value="${gerarLinkPartilha(folha.id)}">
+									value="${escaparHtml(gerarLinkPartilha(folha.id))}">
 								<button id="btn-copiar-link" class="btn-secundario">Copiar</button>
 							</div>
 						</div>
@@ -570,7 +636,7 @@ async function abrirOverlayPartilha() {
 								<div class="grupo-codigo-edicao">
 									<div class="codigo-container">
 										<input type="text" id="inp-codigo-edicao" readonly 
-											value="${_authFolha.codigo}">
+											value="${escaparHtml(_authFolha.codigo)}">
 										<button id="btn-copiar-codigo" class="btn-secundario">Copiar</button>
 									</div>
 									<button id="btn-esquecer-codigo" class="btn-secundario">Esquecer código neste dispositivo</button>
@@ -749,7 +815,7 @@ function guardarCopiaPrivada() {
 	delete folhaClone.codigoHash;
 	delete folhaClone.codigoSalt;
 	delete folhaClone.verPaginas;
-	delete folhaClone.ocultarMeta;
+	delete folhaClone.ocultarMeta; // campo antigo, já não usado
 	delete folhaClone.codigoEdicao;
 	delete folhaClone.dataCriacao;
 	delete folhaClone.dataModificacao;
@@ -759,6 +825,8 @@ function guardarCopiaPrivada() {
 	const resultado = window.Cancioneiro.folhas.criar(folhaClone.titulo, folhaClone.data, folhaClone.notas);
 	if (!resultado) return; // sem espaço: o aviso já foi mostrado
 	resultado.momentos = folhaClone.momentos;
+	// A cópia fica com a mesma predefinição do que se vê
+	if (Array.isArray(folhaClone.ocultar)) resultado.ocultar = folhaClone.ocultar;
 	if (!window.Cancioneiro.folhas.guardar(resultado)) return;
 
 	alert("Cópia guardada com sucesso!");

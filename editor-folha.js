@@ -36,6 +36,7 @@ async function renderEditorFolha(folhaId) {
 async function initEditorFolha(folhaId) {
 	let folhaCarregada = null;
 	const estadoFolha = obterEstadoFolha();
+	const sinal = window.Cancioneiro.sinalPagina();
 
 	if (folhaId) {
 		folhaCarregada = Cancioneiro.folhas.obter(folhaId);
@@ -48,6 +49,7 @@ async function initEditorFolha(folhaId) {
 			}
 		}
 	}
+	if (sinal.aborted) return; // já se mudou de página
 
 	if (!folhaCarregada) {
 		document.getElementById("folha-titulo").textContent = "Folha não encontrada ou link inválido.";
@@ -56,6 +58,7 @@ async function initEditorFolha(folhaId) {
 
 	if (folhaCarregada.tipo !== "privada") {
 		const authResult = await window.Cancioneiro.dbApi.autenticarFolha(folhaCarregada);
+		if (sinal.aborted) return;
 		if (!authResult || !authResult.sucesso) {
 			alert(authResult?.erro || "Não foi possível autenticar esta folha.");
 			navigate("/folha", { id: folhaCarregada.id });
@@ -67,16 +70,18 @@ async function initEditorFolha(folhaId) {
 	// Os cânticos são lidos de novo ao abrir o editor (podem ter sido editados entretanto)
 	estadoFolha.canticosCache = {};
 	estadoFolha.indice = await carregarIndice();
+	if (sinal.aborted) return;
 
 	inicializarCabecalhoEditorFolha();
 	await renderizarEditorFolha();
+	if (sinal.aborted) return;
 
-	document.addEventListener("preferencia-alterada", () => renderizarEditorFolha());
+	document.addEventListener("preferencia-alterada", () => renderizarEditorFolha(), { signal: sinal });
 	
 	// Botão voltar
 	document.getElementById("btn-voltar").addEventListener("click", () => {
 		if (folhaId) navigate("/folha", { id: folhaId });
-		else navigate("/home");
+		else navigate("/");
 	});
 
 	if (window.gtag) {
@@ -93,12 +98,18 @@ async function initEditorFolha(folhaId) {
 // SECÇÃO 3: Renderização da folha (modo edição)
 // -----------------------------------------------------------------------------
 
+let _desenhoEditorFolhaAtual = 0;
+
 async function renderizarEditorFolha() {
 	const estadoFolha = obterEstadoFolha();
 	const conteudo = document.getElementById("folha-conteudo");
+	if (!conteudo || !estadoFolha.folha) return; // a página já não está aberta
 	const notacao = Cancioneiro.preferencias.obter("notacao");
 	const mostrarAcordes = Cancioneiro.preferencias.obter("mostrarAcordes");
-	conteudo.innerHTML = "";
+
+	// Se começar outro desenho enquanto este espera pelos cânticos, este desiste
+	const desenho = ++_desenhoEditorFolhaAtual;
+	const novoConteudo = document.createDocumentFragment();
 
 	const folha = estadoFolha.folha;
 
@@ -117,16 +128,16 @@ async function renderizarEditorFolha() {
 
 		const idxReal = folha.momentos.indexOf(momento);
 		cabMomento.innerHTML = `
-			<h2 class="folha-momento-titulo">${momento.label}</h2>
+			<h2 class="folha-momento-titulo">${escaparHtml(momento.label)}</h2>
 			<div class="btn-main btn-transparente">
-				<button id="btn-renomear-momento" title="Renomear"
-					data-id="${momento.id}">✎</button>
-				<button id="btn-mover-momento-cima" title="Mover para cima"
+				<button class="btn-renomear-momento" title="Renomear"
+					data-id="${escaparHtml(momento.id)}">✎</button>
+				<button class="btn-mover-momento-cima" title="Mover para cima"
 					data-idx="${idxReal}" ${idxReal === 0 ? 'disabled' : ''}>↑</button>
-				<button id="btn-mover-momento-baixo" title="Mover para baixo"
+				<button class="btn-mover-momento-baixo" title="Mover para baixo"
 					data-idx="${idxReal}" ${idxReal === folha.momentos.length - 1 ? 'disabled' : ''}>↓</button>
-				<button id="btn-apagar-momento" title="Apagar momento" class="btn-apagar"
-					data-id="${momento.id}">✕</button>
+				<button class="btn-apagar btn-apagar-momento" title="Apagar momento"
+					data-id="${escaparHtml(momento.id)}">✕</button>
 			</div>
 		`;
 		secDiv.appendChild(cabMomento);
@@ -134,6 +145,7 @@ async function renderizarEditorFolha() {
 		// --- Cânticos do momento ---
 		for (const entrada of momento.canticos) {
 			const canticoData = await carregarCantico(entrada.canticoId);
+			if (desenho !== _desenhoEditorFolhaAtual) return;
 			if (!canticoData) {
 				// O cântico já não existe (foi apagado): avisa quem edita e deixa tirá-lo da folha
 				const emFalta = document.createElement("div");
@@ -179,31 +191,25 @@ async function renderizarEditorFolha() {
 			canticoDiv.innerHTML = `
 				<div class="folha-cantico-cabecalho">
 					<div class="folha-cantico-info">
-						<span class="folha-cantico-titulo">${dados.meta.title || meta.titulo}</span>
-						<span class="folha-cantico-tom">Tom: ${tomTexto}</span>
-						${entrada.notas ? `<span class="folha-cantico-notas">${entrada.notas}</span>` : ""}
+						<span class="folha-cantico-titulo">${escaparHtml(dados.meta.title || meta.titulo)}</span>
+						<span class="folha-cantico-tom">Tom: ${escaparHtml(tomTexto)}</span>
+						${entrada.notas ? `<span class="folha-cantico-notas">${escaparHtml(entrada.notas)}</span>` : ""}
 					</div>
 					<div class="btn-main btn-normal">
 						${mostrarAcordes ? `
-							<transp-comp id="transp-comp"></transp-comp>
+							<transp-comp class="transp-comp"></transp-comp>
 						` : ""}
 						
-						<button type="button" class="btn-abre-cantico" data-cantico-id="${entrada.canticoId}" title="Abrir cântico">↗</button>
+						<button type="button" class="btn-abre-cantico" data-cantico-id="${escaparHtml(entrada.canticoId)}" title="Abrir cântico">↗</button>
 						
-						<button id="btn-editar-cantico" data-momento="${momento.id}"
-							data-cantico="${entrada.canticoId}" title="Editar">✎</button>
-						<button id="btn-apagar-cantico" title="Remover" class="btn-apagar">✕</button>
+						<button class="btn-editar-entrada" data-momento="${escaparHtml(momento.id)}"
+							data-cantico="${escaparHtml(entrada.canticoId)}" title="Editar">✎</button>
+						<button class="btn-apagar btn-remover-entrada" title="Remover">✕</button>
 					</div>
 				</div>
 				<div class="cantico-letra">${letra}</div>
 			`;
 			secDiv.appendChild(canticoDiv);
-		}
-
-		const container = secDiv.querySelector(".cantico-letra");
-		if (container) {
-			requestAnimationFrame(() => ajustarTamanhoLetra(container));
-			window.addEventListener('resize', () => ajustarTamanhoLetra(container));
 		}
 
 		// --- Botão adicionar cântico ---
@@ -213,14 +219,18 @@ async function renderizarEditorFolha() {
 		btnAdicionar.textContent = "+ Adicionar cântico";
 		secDiv.appendChild(btnAdicionar);
 
-		conteudo.appendChild(secDiv);
+		novoConteudo.appendChild(secDiv);
 	}
 
 	// --- Botão adicionar momento ---
 	const btnAddMomento = document.createElement("button");
 	btnAddMomento.id = "btn-adicionar-momento";
 	btnAddMomento.textContent = "+ Adicionar momento";
-	conteudo.appendChild(btnAddMomento);
+	novoConteudo.appendChild(btnAddMomento);
+
+	conteudo.replaceChildren(novoConteudo);
+	// Ajusta o tamanho de TODOS os cânticos (antes só o 1.º de cada momento)
+	requestAnimationFrame(ajustarTodasAsLetras);
 
 	ligarEventosEditorFolha(momentosFiltrados);
 }
@@ -241,7 +251,7 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 	const folhaId = estadoFolha.folha.id;
 
 	// Transposição inline
-	document.querySelectorAll("#btn-transp-menos").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-transp-menos").forEach(btn => {
 		const canticoDiv = btn.closest(".folha-cantico");
 		btn.addEventListener("click", () => {
 			const canticoId = canticoDiv.dataset.canticoId;
@@ -254,7 +264,7 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 		});
 	});
 
-	document.querySelectorAll("#spn-transp-valor").forEach(spn => {
+	document.querySelectorAll("#folha-conteudo .spn-transp-valor").forEach(spn => {
 		const canticoDiv = spn.closest(".folha-cantico");
 		const canticoId = canticoDiv.dataset.canticoId;
 		const momentoId = canticoDiv.dataset.momentoId;
@@ -271,7 +281,7 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 		}
 	});
 
-	document.querySelectorAll("#btn-transp-mais").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-transp-mais").forEach(btn => {
 		const canticoDiv = btn.closest(".folha-cantico");
 		btn.addEventListener("click", () => {
 			const canticoId = canticoDiv.dataset.canticoId;
@@ -284,7 +294,7 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 		});
 	});
 
-	document.querySelectorAll("#btn-transp-reset").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-transp-reset").forEach(btn => {
 		const canticoDiv = btn.closest(".folha-cantico");
 		const canticoId = canticoDiv.dataset.canticoId;
 		const momentoId = canticoDiv.dataset.momentoId;
@@ -304,13 +314,13 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 		btn.addEventListener("click", () => {
 			const canticoId = btn.dataset.canticoId;
 			// Abrir o cântico em uma nova aba
-			window.open(`#/cantico?id=${canticoId}`, "_blank");
+			window.open(`#/cantico?id=${encodeURIComponent(canticoId)}`, "_blank");
 			// navigate("/cantico", { id: canticoId });
 		});
 	});
 
 	// Remover cântico
-	document.querySelectorAll("#btn-apagar-cantico").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-remover-entrada").forEach(btn => {
 		const canticoDiv = btn.closest(".folha-cantico");
 		btn.addEventListener("click", () => {
 			const canticoId = canticoDiv.dataset.canticoId;
@@ -338,7 +348,7 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 	});
 
 	// Editar entrada (secções + notas)
-	document.querySelectorAll("#btn-editar-cantico").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-editar-entrada").forEach(btn => {
 		btn.addEventListener("click", () => {
 			abrirModalEditarEntrada(btn.dataset.momento, btn.dataset.cantico);
 		});
@@ -352,7 +362,7 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 	});
 
 	// Renomear momento
-	document.querySelectorAll("#btn-renomear-momento").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-renomear-momento").forEach(btn => {
 		btn.addEventListener("click", () => {
 			const momento = estadoFolha.folha.momentos.find(m => m.id === btn.dataset.id);
 			if (!momento) return;
@@ -366,7 +376,7 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 	});
 
 	// Mover momento para cima
-	document.querySelectorAll("#btn-mover-momento-cima").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-mover-momento-cima").forEach(btn => {
 		btn.addEventListener("click", () => {
 			const idx = parseInt(btn.dataset.idx);
 			if (idx <= 0) return;
@@ -378,7 +388,7 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 	});
 
 	// Mover momento para baixo
-	document.querySelectorAll("#btn-mover-momento-baixo").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-mover-momento-baixo").forEach(btn => {
 		btn.addEventListener("click", () => {
 			const idx = parseInt(btn.dataset.idx);
 			const momentos = estadoFolha.folha.momentos;
@@ -390,7 +400,7 @@ function ligarEventosEditorFolha(momentosFiltrados) {
 	});
 
 	// Apagar momento
-	document.querySelectorAll("#btn-apagar-momento").forEach(btn => {
+	document.querySelectorAll("#folha-conteudo .btn-apagar-momento").forEach(btn => {
 		btn.addEventListener("click", () => {
 			const momento = estadoFolha.folha.momentos.find(m => m.id === btn.dataset.id);
 			if (!momento) return;
@@ -448,7 +458,7 @@ async function abrirModalEditarEntrada(momentoId, canticoId) {
 	modal.innerHTML = `
 		<div id="modal-interior">
 			<div id="modal-cabecalho">
-				<h3>${dados.meta.title || meta.titulo}</h3>
+				<h3>${escaparHtml(dados.meta.title || meta.titulo)}</h3>
 				<button id="btn-fechar-modal">✕</button>
 			</div>
 
@@ -457,9 +467,9 @@ async function abrirModalEditarEntrada(momentoId, canticoId) {
 				<div id="modal-seccoes">
 					${dados.sections.map(s => `
 						<label class="modal-seccao-item">
-							<input type="checkbox" value="${s.label}"
+							<input type="checkbox" value="${escaparHtml(s.label)}"
 								${!entrada.seccoes || entrada.seccoes.includes(s.label) ? "checked" : ""}>
-							${s.label || "(sem etiqueta)"}
+							${escaparHtml(s.label || "(sem etiqueta)")}
 						</label>
 					`).join("")}
 				</div>
@@ -467,7 +477,7 @@ async function abrirModalEditarEntrada(momentoId, canticoId) {
 
 			<div class="form-grupo">
 				<label>Notas</label>
-				<input type="text" id="modal-notas" value="${entrada.notas || ""}"
+				<input type="text" id="modal-notas" value="${escaparHtml(entrada.notas)}"
 					placeholder="Ex: Repetir refrão no final">
 			</div>
 
@@ -581,9 +591,9 @@ async function abrirOverlayPreview(canticoId, momentoId) {
 					</div>
 				</div>
 				<div id="overlay-preview-conteudo">
-					<h3 id="overlay-preview-titulo">${dados.meta.title || meta.titulo}</h3>
-					<div id="overlay-preview-meta">${meta.autor} · Tom: ${converterAcorde(tomOriginal, notacao)}</div>
-					<div id="overlay-preview-letra">${letra}</div>
+					<h3 id="overlay-preview-titulo">${escaparHtml(dados.meta.title || meta.titulo)}</h3>
+					<div id="overlay-preview-meta">${escaparHtml([meta.autor, `Tom: ${converterAcorde(tomOriginal, notacao)}`].filter(Boolean).join(" · "))}</div>
+					<div id="overlay-preview-letra" class="cantico-letra">${letra}</div>
 				</div>
 			</div>
 		`;
@@ -592,27 +602,26 @@ async function abrirOverlayPreview(canticoId, momentoId) {
 
 		const container = document.getElementById("overlay-preview-letra");
 		requestAnimationFrame(() => ajustarTamanhoLetra(container));
-		window.addEventListener('resize', () => ajustarTamanhoLetra(container));
 
-		const tomPreview = document.querySelector("#preview-transp-comp #spn-transp-valor");
+		const tomPreview = document.querySelector("#preview-transp-comp .spn-transp-valor");
 		if (tomPreview) { tomPreview.textContent = `${tomApresentado(semitonsPreview)}`; }
 
-		document.querySelector("#preview-transp-comp #btn-transp-menos")?.addEventListener("click", () => {
+		document.querySelector("#preview-transp-comp .btn-transp-menos")?.addEventListener("click", () => {
 			semitonsPreview = (semitonsPreview - 1 + 12) % 12;
 			atualizarPreview();
 		});
 
-		document.querySelector("#preview-transp-comp #btn-transp-mais")?.addEventListener("click", () => {
+		document.querySelector("#preview-transp-comp .btn-transp-mais")?.addEventListener("click", () => {
 			semitonsPreview = (semitonsPreview + 1) % 12;
 			atualizarPreview();
 		});
 
-		const btnReset = document.querySelector("#preview-transp-comp #btn-transp-reset");
+		const btnReset = document.querySelector("#preview-transp-comp .btn-transp-reset");
 		btnReset?.addEventListener("click", () => {
 			semitonsPreview = 0;
 			atualizarPreview();
 		});
-		btnReset.disabled = semitonsPreview === 0;
+		if (btnReset) btnReset.disabled = semitonsPreview === 0;
 
 		document.getElementById("btn-voltar-overlay").addEventListener("click", () => {
 			overlay.remove();
@@ -647,13 +656,12 @@ async function abrirOverlayPreview(canticoId, momentoId) {
 		const container = document.getElementById("overlay-preview-letra")
 		container.innerHTML = letra;
 		requestAnimationFrame(() => ajustarTamanhoLetra(container));
-		window.addEventListener('resize', () => ajustarTamanhoLetra(container));
 
-		const tomPreview = document.querySelector("#preview-transp-comp #spn-transp-valor");
+		const tomPreview = document.querySelector("#preview-transp-comp .spn-transp-valor");
 		if (tomPreview) { tomPreview.textContent = `${tomApresentado(semitonsPreview)}`; }
 
-		const btnReset = document.querySelector("#preview-transp-comp #btn-transp-reset");
-		btnReset.disabled = semitonsPreview === 0;
+		const btnReset = document.querySelector("#preview-transp-comp .btn-transp-reset");
+		if (btnReset) btnReset.disabled = semitonsPreview === 0;
 	}
 
 	construirOverlay();

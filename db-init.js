@@ -4,7 +4,6 @@ import {
 	getFirestore, collection, getDocs, doc, getDoc, updateDoc,
 	addDoc, setDoc, runTransaction, serverTimestamp, writeBatch, query, where
 } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-firestore.js";
-import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-analytics.js";
 import {
 	getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
 	setPersistence, browserSessionPersistence
@@ -25,7 +24,6 @@ const firebaseConfig = {
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
-const analytics = getAnalytics(app);
 const auth = getAuth(app);
 
 // A sessão do admin acaba ao fechar o separador
@@ -48,7 +46,11 @@ const COL_BIN_FOLHAS = "bin-folhas";
 
 // Únicos campos aceites pelas regras num documento de folha
 const CAMPOS_FOLHA = ["id", "tipo", "titulo", "data", "notas", "momentos",
-	"codigoSalt", "dataCriacao", "dataModificacao"];
+	"codigoSalt", "dataCriacao", "dataModificacao", "ocultar"];
+
+// Opções do menu "Mostrar" que uma folha pode esconder por omissão (as regras aceitam só estas)
+const OPCOES_OCULTAR_FOLHA = ["cabecalho", "momento", "titulo", "autor", "tom", "categorias",
+	"notas", "seccoes", "comentarios", "abrir"];
 
 const CODIGO_MINIMO = 6;
 const KEY_CODIGOS = "codigos_folhas";
@@ -128,6 +130,10 @@ function limparFolha(folha, tipo, salt) {
 		dataCriacao: String(folha.dataCriacao || new Date().toISOString()),
 		dataModificacao: new Date().toISOString()
 	};
+	// Predefinição do que se vê (menu "Mostrar"); sem ela, a app usa a predefinição geral
+	if (Array.isArray(folha.ocultar)) {
+		limpa.ocultar = [...new Set(folha.ocultar.filter(o => OPCOES_OCULTAR_FOLHA.includes(o)))];
+	}
 	return limpa;
 }
 

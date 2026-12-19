@@ -291,6 +291,47 @@ h3 {
 	margin: 0.5rem 0 0;
 }
 
+/* --- Menu "Mostrar" (painel de definições) --- */
+#grupo-mostrar {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 0.5rem;
+}
+
+.lista-mostrar {
+	padding: 0.25rem 0 0.5rem;
+}
+
+.lista-mostrar .export-opcoes {
+	margin-bottom: 0.75rem;
+}
+
+.lista-mostrar label.export-opcao {
+	display: flex;
+	margin: 0;
+	text-transform: none;
+	letter-spacing: normal;
+	cursor: pointer;
+}
+
+/* --- O que o menu "Mostrar" esconde (classes "ocultar-<opção>" no #app) --- */
+#app.ocultar-cabecalho #folha-meta,
+#app.ocultar-momento .folha-momento-titulo,
+#app.ocultar-titulo .folha-cantico-titulo,
+#app.ocultar-subtitulo #cantico-subtitulo,
+#app.ocultar-autor .folha-cantico-autor,
+#app.ocultar-autor #cantico-autor,
+#app.ocultar-tom .folha-cantico-tom,
+#app.ocultar-tom #cantico-tom,
+#app.ocultar-categorias .folha-cantico-categorias,
+#app.ocultar-categorias #cantico-categorias,
+#app.ocultar-notas .folha-cantico-notas,
+#app.ocultar-seccoes .seccao-label,
+#app.ocultar-comentarios .linha-comentario,
+#app.ocultar-abrir .btn-abre-cantico {
+	display: none !important;
+}
+
 /* --- Cântico que já não existe (editor de folhas) --- */
 .folha-cantico-removido {
 	opacity: 0.7;
@@ -439,7 +480,7 @@ button.btn-header {
 }
 
 #nav-comp,
-#transp-comp {
+transp-comp {
 	display: inline-flex;
 	flex-wrap: nowrap; /* Impede que os botões dentro destes componentes quebrem linha */
 	gap: 0.3rem;
@@ -493,7 +534,7 @@ button.btn-normal:disabled,
 	white-space: nowrap;
 }
 
-#spn-transp-valor {
+.spn-transp-valor {
 	font-size: var(--font-size-btn);
 	font-weight: bold;
 	min-width: 2rem;
@@ -774,7 +815,9 @@ button.btn-transparente:disabled,
 	font-size: var(--font-size-f-titulo);
 }
 
-.folha-cantico-tom {
+.folha-cantico-tom,
+.folha-cantico-autor,
+.folha-cantico-categorias {
 	font-size: var(--font-size-f-meta);
 	color: var(--cor-texto-secundario);
 }

@@ -34,6 +34,8 @@ const ACORDES_PARA_ANGLO = Object.fromEntries(
  * @returns {string} O acorde convertido
  */
 function converterAcorde(acorde, para) {
+	// Sem acorde (ex.: cântico sem tom no índice): nada a converter
+	if (typeof acorde !== "string" || acorde === "") return acorde || "";
 	// Se estiver entre parênteses (ex: "(B F G)"), extrai o interior e converte
 	if (acorde.startsWith("(") && acorde.endsWith(")")) {
 		return "(" + converterAcorde(acorde.slice(1, -1), para) + ")";
@@ -298,6 +300,21 @@ function transporAcorde(acorde, semitons) {
 // ------------------------------------------------------------------------------
 
 /**
+ * Escapa texto para ser posto dentro de HTML (conteúdo ou valor de atributo entre aspas).
+ * Usar SEMPRE que texto vindo da base de dados, do localStorage ou de ficheiros
+ * entra num innerHTML: impede que esse texto corra como código.
+ */
+function escaparHtml(valor) {
+	if (valor === null || valor === undefined) return "";
+	return String(valor)
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&#39;");
+}
+
+/**
  * Renderiza uma linha de tokens ChordPro como HTML.
  * Cada token com acorde gera um <span> com o acorde por cima e a sílaba por baixo.
  *
@@ -310,7 +327,7 @@ function transporAcorde(acorde, semitons) {
 function renderizarLinha(tokens, mostrarAcordes, notacao, semitons) {
 	// Linha de comentário
 	if (tokens.length === 1 && tokens[0].isComment) {
-		return `<div class="linha-comentario">${tokens[0].text}</div>`;
+		return `<div class="linha-comentario">${escaparHtml(tokens[0].text)}</div>`;
 	}
 
 	const linhaTemAcordes = tokens.some(token => token.chord);
@@ -326,14 +343,14 @@ function renderizarLinha(tokens, mostrarAcordes, notacao, semitons) {
 				acorde = converterAcorde(acorde, "latino");
 			}
 			html += `<span class="token">
-			<span class="acorde">${acorde}</span>
-			<span class="silaba">${token.text || "\u00A0"}</span>
+			<span class="acorde">${escaparHtml(acorde)}</span>
+			<span class="silaba">${escaparHtml(token.text) || "\u00A0"}</span>
 			</span>`;
 		} else {
 			// Sem acorde — texto simples (mas com espaço reservado se acordes visíveis)
 			html += `<span class="token">
 			${espacoParaAcordes ? '<span class="acorde acorde-vazio">\u00A0</span>' : ''}
-			<span class="silaba">${token.text}</span>
+			<span class="silaba">${escaparHtml(token.text)}</span>
 			</span>`;
 		}
 	}
@@ -399,52 +416,60 @@ function ajustarTamanhoLetra(container) {
  * @param {object} dados - Resultado do parseChordPro()
  * @returns {HTMLElement} Elemento HTML com o cântico renderizado
  */
-function renderizarCantico(dados, semitons = 0, seccoesPermitidas = null) {
+function renderizarCantico(dados, semitons = 0, seccoesPermitidas = null, opcoes = {}) {
 	const notacao         = Cancioneiro.preferencias.obter("notacao");
-	const mostrarAcordes  = Cancioneiro.preferencias.obter("mostrarAcordes");
+	// A exportação pode pedir os acordes mesmo que estejam ocultos no ecrã
+	const mostrarAcordes  = opcoes.mostrarAcordes ?? Cancioneiro.preferencias.obter("mostrarAcordes");
 
-	const container = document.createElement("div");
-	container.className = "cantico-letra"; // GARANTE QUE AS VARIÁVEIS CSS SÃO RECALCULADAS NESTE NÍVEL
-	container.innerHTML = ""; // limpa conteúdo anterior
+	// Devolve só as secções: quem chama põe-nas dentro do seu próprio .cantico-letra
+	const partes = [];
 
 	for (const seccao of dados.sections) {
 		if (seccoesPermitidas !== null) {
-			const labelSafe = seccao.label || "(sem etiqueta)";
-			if (!seccoesPermitidas.includes(labelSafe)) continue;
+			// O editor grava "" para secções sem etiqueta; versões antigas gravavam "(sem etiqueta)"
+			const label = seccao.label || "";
+			const permitida = seccoesPermitidas.includes(label) ||
+				(!label && seccoesPermitidas.includes("(sem etiqueta)"));
+			if (!permitida) continue;
 		}
-		
-		const soAcordes = seccao.lines.every(linha => linha.length === 1 && linha[0].chord);
+
+		const soAcordes = seccao.lines.every(linha => linha && linha.length === 1 && linha[0].chord);
 		if (soAcordes && !mostrarAcordes) {
 			// Se a secção tem apenas acordes e a opção de mostrar acordes está desativada, oculta a secção inteira
 			continue;
 		}
 
-		const div = document.createElement("div");
-		div.className = `seccao seccao-${seccao.type}`;
+		let html = `<div class="seccao seccao-${escaparHtml(seccao.type)}">`;
 
 		// Etiqueta da secção (ex: "Estrofe 1", "Refrão")
-		// Confirma se secção tem apenas acordes (sem texto) para decidir se mostra a etiqueta
-		if (seccao.label ) {
-			div.innerHTML += `<div class="seccao-label">${seccao.label}</div>`;
+		if (seccao.label) {
+			html += `<div class="seccao-label">${escaparHtml(seccao.label)}</div>`;
 		}
 
 		for (const linha of seccao.lines) {
 			if (linha === null) {
 				// Linha vazia — separador de parágrafo
-				div.innerHTML += '<div class="linha-vazia"></div>';
+				html += '<div class="linha-vazia"></div>';
 			} else {
-				div.innerHTML += renderizarLinha(linha, mostrarAcordes, notacao, semitons);
+				html += renderizarLinha(linha, mostrarAcordes, notacao, semitons);
 			}
 		}
 
-		container.appendChild(div);
+		partes.push(html + "</div>");
 	}
 
-	return container.innerHTML ? container.outerHTML : "Erro a renderizar cântico.";
-	// const container = document.getElementById("cantico-letra");
-	// container.innerHTML = "";
-	// container.appendChild(renderizarCantico(dadosCantico, canticoId));
+	return partes.length ? partes.join("") : "Erro a renderizar cântico.";
 }
+
+/**
+ * Ajusta o tamanho da letra de todos os cânticos visíveis.
+ * Há um único "resize" para toda a app (em vez de um por cântico em cada desenho).
+ */
+function ajustarTodasAsLetras() {
+	document.querySelectorAll(".folha-cantico .cantico-letra, #cantico-letra, #overlay-preview-letra")
+		.forEach(ajustarTamanhoLetra);
+}
+window.addEventListener("resize", ajustarTodasAsLetras);
 
 
 // -----------------------------------------------------------------------------

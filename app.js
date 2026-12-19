@@ -36,7 +36,9 @@ async function renderHome() {
 }
 	
 async function initHome() {
+	const sinal = window.Cancioneiro.sinalPagina();
 	const todosCanticos = await carregarCanticos();
+	if (sinal.aborted) return; // já se mudou de página
 	ordemAtual = Cancioneiro.preferencias.obter("ordemFolhas") || "data";
 	
 	// Renderiza as folhas na página principal
@@ -53,13 +55,13 @@ async function initHome() {
 	// Escuta mudanças nas preferências
 	document.addEventListener("preferencia-alterada", () => {
 		pesquisa.renderizarLista();
-	});
+	}, { signal: sinal });
 
 	// Ao entrar/sair de admin, só recarrega a lista
 	// (renderizarFolhasMain voltaria a ligar os botões e duplicaria os cliques)
 	document.addEventListener("admin-alterado", () => {
 		carregarFolhas();
-	});
+	}, { signal: sinal });
 
 	// Google Analytics: envia evento de page_view
 	if (window.gtag) {
@@ -183,8 +185,8 @@ function atualizarLista() {
 
 		li.innerHTML = `
 			<div class="pesquisa-info">
-				<span class="pesquisa-titulo">${folha.titulo}${iconeFolha}</span>
-				<span class="pesquisa-meta">${dataFormatada}</span>
+				<span class="pesquisa-titulo">${escaparHtml(folha.titulo)}${iconeFolha}</span>
+				<span class="pesquisa-meta">${escaparHtml(dataFormatada)}</span>
 			</div>
 			${mostrarBotaoAdicionar ? `
 				<button class="btn-secundario btn-adicionar-folha">Adicionar</button>

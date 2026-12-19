@@ -5,8 +5,13 @@ window.Cancioneiro.painelPronto = false;
 
 (async function () {
 	try {
-		const resposta = await fetch("painel.html");
-		const html = await resposta.text();
+		// O painel usa funções de outros ficheiros (folhas.js, folha.js…): só se configura
+		// depois de todos os scripts terem corrido (DOMContentLoaded), mesmo que o painel.html
+		// chegue antes.
+		const domPronto = document.readyState === "loading"
+			? new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, { once: true }))
+			: Promise.resolve();
+		const [html] = await Promise.all([fetch("painel.html").then(r => r.text()), domPronto]);
 
 		const container = document.createElement("div");
 		container.innerHTML = html;
@@ -51,6 +56,7 @@ function configurarPainelDefinicoes() {
 		const route = typeof getRoute === "function" ? getRoute() : { path: "/" };
 		const ehFolha = route.path === "/folha";
 		const ehCantico = route.path === "/cantico";
+		const ehEditorFolha = route.path === "/editor-folha";
 
 		document.querySelectorAll(".opcao-toggle[data-pref][data-valor]").forEach((btn) => {
 			const chave = btn.dataset.pref;
@@ -83,33 +89,23 @@ function configurarPainelDefinicoes() {
 			toggleFullscreen.checked = Boolean(document.fullscreenElement);
 		}
 
-		// Ocultar todos os elementos de folha e cântico antes de mostrar os relevantes
-		document.querySelectorAll(".folha, .cantico").forEach((elemento) => {
-			elemento.classList.add("oculto");
+		// Mostra só os elementos do painel que fazem sentido na página atual
+		// (só dentro do painel: as páginas também podem usar estas classes)
+		painel.querySelectorAll(".folha, .cantico, .editor-folha").forEach((elemento) => {
+			const visivel = (ehFolha && elemento.classList.contains("folha")) ||
+				(ehCantico && elemento.classList.contains("cantico")) ||
+				(ehEditorFolha && elemento.classList.contains("editor-folha"));
+			elemento.classList.toggle("oculto", !visivel);
 		});
 
-		// Mostrar elementos relevantes com base na rota atual
-		if (ehFolha) {
-			document.querySelectorAll(".folha").forEach((elemento) => {
-				elemento.classList.remove("oculto");
-			});
-		}
-		if (ehCantico) {
-			document.querySelectorAll(".cantico").forEach((elemento) => {
-				elemento.classList.remove("oculto");
-			});
-		}
-
-		// Atualiza os toggles de ver páginas e ocultar meta com base no estado da folha
-		const estadoFolha = obterEstadoFolha();
+		// Atualiza o toggle de ver páginas com base no estado da folha
+		const estadoFolha = typeof obterEstadoFolha === "function" ? obterEstadoFolha() : null;
 		const toggleVerPaginas = document.getElementById("toggle-verPaginas");
 		if (toggleVerPaginas) {
-			toggleVerPaginas.checked = Boolean(estadoFolha.folha && estadoFolha.folha.verPaginas);
+			toggleVerPaginas.checked = Boolean(estadoFolha?.folha && estadoFolha.folha.verPaginas);
 		}
-		const toggleMeta = document.getElementById("toggle-meta");
-		if (toggleMeta) {
-			toggleMeta.checked = Boolean(estadoFolha.folha && estadoFolha.folha.ocultarMeta);
-		}
+
+		renderizarMostrar();
 	}
 
 	// Evita múltiplos binds
@@ -132,10 +128,6 @@ function configurarPainelDefinicoes() {
 			if (e.target === overlay) {
 				fecharPainel();
 			}
-		});
-
-		document.addEventListener("hashchange", () => {
-			configurarPainelDefinicoes();
 		});
 	}
 
@@ -218,32 +210,7 @@ function configurarPainelDefinicoes() {
 		});
 	}
 
-	const toggleMeta = document.getElementById("toggle-meta");
-	if (toggleMeta && !toggleMeta.dataset.bindado) {
-		toggleMeta.dataset.bindado = "true";
-		toggleMeta.addEventListener("change", () => {
-			const estadoFolha = obterEstadoFolha();
-
-			if (estadoFolha && estadoFolha.folha) {
-				estadoFolha.folha.ocultarMeta = valor;
-			}
-			if (estadoFolha) {
-				estadoFolha.ocultarMeta = valor;
-			}
-	
-			if (estadoFolha && estadoFolha.folha) {
-				guardarPrefsLocais(estadoFolha.folha);
-			}
-
-			document.dispatchEvent(new CustomEvent("preferencia-alterada", {
-				detail: {
-					chave: "ocultarMeta",
-					valor: toggleMeta.checked
-				}
-			}));
-		});
-	}
-
+	configurarMostrar();
 	configurarFolhasPrivadas();
 
 	const btnNovoCantico = document.getElementById("btn-novo-cantico");
@@ -282,6 +249,102 @@ function configurarPainelDefinicoes() {
 			}
 		});
 	}
+}
+
+// -----------------------------------------------------------------------------
+// Menu "Mostrar": o que se vê além da letra e dos acordes
+//   Cântico: uma escolha para todos os cânticos, neste dispositivo.
+//   Folha: a escolha deste dispositivo para esta folha; "Repor" volta à predefinição da folha.
+//   Editor da folha: a predefinição da folha (o que todos veem ao abrir).
+// -----------------------------------------------------------------------------
+
+function contextoMostrar() {
+	const route = typeof getRoute === "function" ? getRoute() : { path: "/" };
+	const vis = window.Cancioneiro.visibilidade;
+	const estadoFolha = typeof obterEstadoFolha === "function" ? obterEstadoFolha() : null;
+
+	if (route.path === "/cantico") {
+		return {
+			tipo: "cantico",
+			nota: "Vale para todos os cânticos, neste dispositivo.",
+			obter: () => vis.normalizar(window.Cancioneiro.preferencias.obter("ocultarCantico"), "cantico") || [],
+			definir: (lista) => window.Cancioneiro.preferencias.definir("ocultarCantico", lista),
+			repor: () => window.Cancioneiro.preferencias.definir("ocultarCantico", [])
+		};
+	}
+	if (route.path === "/folha" && estadoFolha?.folha && typeof ocultarAtualFolha === "function") {
+		return {
+			tipo: "folha",
+			nota: "Só neste dispositivo. “Repor” volta ao que está definido na folha.",
+			obter: ocultarAtualFolha,
+			definir: definirOcultarFolha,
+			repor: () => definirOcultarFolha(null)
+		};
+	}
+	if (route.path === "/editor-folha" && estadoFolha?.folha && typeof predefinicaoOcultarFolha === "function") {
+		const gravar = (lista) => {
+			estadoFolha.folha.ocultar = vis.normalizar(lista, "folha");
+			gravarAlteracoes();
+		};
+		return {
+			tipo: "folha",
+			nota: "O que todos veem ao abrir esta folha. Cada pessoa pode mudar no seu dispositivo.",
+			obter: () => predefinicaoOcultarFolha(estadoFolha.folha),
+			definir: gravar,
+			repor: () => gravar([...vis.OCULTAS_FOLHA_POR_OMISSAO])
+		};
+	}
+	return null;
+}
+
+function renderizarMostrar() {
+	const lista = document.getElementById("lista-mostrar");
+	const opcoes = document.getElementById("opcoes-mostrar");
+	if (!lista || !opcoes || lista.classList.contains("oculto")) return;
+
+	const ctx = contextoMostrar();
+	opcoes.replaceChildren();
+	if (!ctx) {
+		lista.classList.add("oculto");
+		return;
+	}
+	document.getElementById("nota-mostrar").textContent = ctx.nota;
+
+	const ocultas = ctx.obter();
+	for (const [chave, rotulo] of window.Cancioneiro.visibilidade.OPCOES[ctx.tipo]) {
+		const label = document.createElement("label");
+		label.className = "export-opcao";
+		const caixa = document.createElement("input");
+		caixa.type = "checkbox";
+		caixa.dataset.chave = chave;
+		caixa.checked = !ocultas.includes(chave);
+		caixa.addEventListener("change", () => {
+			const escondidas = [...opcoes.querySelectorAll("input[data-chave]")]
+				.filter(c => !c.checked).map(c => c.dataset.chave);
+			contextoMostrar()?.definir(escondidas);
+		});
+		label.append(caixa, " " + rotulo);
+		opcoes.appendChild(label);
+	}
+}
+
+function configurarMostrar() {
+	const btnMostrar = document.getElementById("btn-mostrar");
+	const lista = document.getElementById("lista-mostrar");
+	if (!btnMostrar || !lista || btnMostrar.dataset.bindado) return;
+	btnMostrar.dataset.bindado = "true";
+
+	btnMostrar.addEventListener("click", () => {
+		const abrir = lista.classList.contains("oculto");
+		lista.classList.toggle("oculto", !abrir);
+		btnMostrar.setAttribute("aria-expanded", String(abrir));
+		renderizarMostrar();
+	});
+
+	document.getElementById("btn-repor-mostrar")?.addEventListener("click", () => {
+		contextoMostrar()?.repor();
+		renderizarMostrar();
+	});
 }
 
 // -----------------------------------------------------------------------------
@@ -406,4 +469,10 @@ function configurarFolhasPrivadas() {
 document.addEventListener("painel-pronto", configurarPainelDefinicoes);
 // A sessão de admin é reposta pelo Firebase de forma assíncrona: atualiza botões e elementos .admin
 document.addEventListener("admin-alterado", configurarPainelDefinicoes);
-document.addEventListener("hashchange", configurarPainelDefinicoes);
+// O router avisa depois de mudar de página (não no "hashchange", que pode ser cancelado)
+document.addEventListener("pagina-alterada", () => {
+	if (!window.Cancioneiro.painelPronto) return;
+	document.getElementById("lista-mostrar")?.classList.add("oculto");
+	document.getElementById("btn-mostrar")?.setAttribute("aria-expanded", "false");
+	configurarPainelDefinicoes();
+});

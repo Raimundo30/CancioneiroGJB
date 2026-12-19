@@ -38,6 +38,7 @@ const ExportConfig = {
             
             .export-page.sem-acordes .acorde { display: none !important; }
             .export-page.sem-seccoes .seccao-label { display: none !important; }
+            .export-page.sem-comentarios .linha-comentario { display: none !important; }
             
             .export-corpo.medindo-natural { width: max-content; height: auto; max-width: none; max-height: none; overflow: visible; }
             .export-corpo.medindo-natural .linha-letra { width: max-content; max-width: none; }
@@ -81,6 +82,10 @@ const ExportQR = {
 const ExportDOM = {
     criarPagina: (item, i, total, opcoes, tituloFolha, dataCabecalho) => {
         const { canticoData, entrada = {}, momento } = item || {};
+        // O que fica de fora (as mesmas opções do menu "Mostrar" da folha)
+        const ocultar = new Set(opcoes.ocultar || []);
+        const ve = (chave) => !ocultar.has(chave);
+        const e = escaparHtml;
         const dados = canticoData?.dados || window.Cancioneiro?.parser?.parseChordPro(canticoData?.conteudoChordPro || "");
         const meta = canticoData?.meta || {};
         
@@ -91,33 +96,41 @@ const ExportDOM = {
         const subtitulo = dados?.meta?.subtitle || meta.subtitulo || "";
         const autor = dados?.meta?.author || meta.autor || "";
 
+        const categorias = Array.isArray(meta.categorias) ? meta.categorias : [];
+
         let htmlTituloCantico = "";
         if (subtitulo) {
-            htmlTituloCantico = `<h1 class="export-cantico-titulo">${titulo} (${subtitulo})</h1>`;
+            htmlTituloCantico = `<h1 class="export-cantico-titulo">${e(titulo)} (${e(subtitulo)})</h1>`;
         } else {
-            htmlTituloCantico = `<h1 class="export-cantico-titulo">${titulo}</h1>`;
+            htmlTituloCantico = `<h1 class="export-cantico-titulo">${e(titulo)}</h1>`;
         }
 
         const pagina = document.createElement("article");
-        pagina.className = `export-page ${opcoes.incluirAcordes === false ? 'sem-acordes' : ''} ${opcoes.incluirTitulosSeccao === false ? 'sem-seccoes' : ''}`;
+        pagina.className = [
+            "export-page",
+            opcoes.incluirAcordes === false ? "sem-acordes" : "",
+            !ve("seccoes") ? "sem-seccoes" : "",
+            !ve("comentarios") ? "sem-comentarios" : ""
+        ].filter(Boolean).join(" ");
         
         pagina.innerHTML = `
             ${ExportConfig.obterCSS()}
             <div class="export-cabecalho">
-                <div class="export-folha-titulo">${tituloFolha || "Cancioneiro"}</div>
-                ${opcoes.incluirNomeMomento !== false && momento?.label ? `<div class="export-momento-titulo">${momento.label}</div>` : ""}
-                ${opcoes.incluirNomeCantico !== false ? htmlTituloCantico : ""}
+                <div class="export-folha-titulo">${e(tituloFolha || "Cancioneiro")}</div>
+                ${ve("momento") && momento?.label ? `<div class="export-momento-titulo">${e(momento.label)}</div>` : ""}
+                ${ve("titulo") ? htmlTituloCantico : ""}
                 <div class="export-meta">
-                    ${autor ? `<span>${autor}</span>` : ""}
-                    ${opcoes.incluirTom !== false && tomFinal ? `<span>Tom: ${tomFinal}</span>` : ""}
-                    ${entrada.notas ? `<span>${entrada.notas}</span>` : ""}
+                    ${ve("autor") && autor ? `<span>${e(autor)}</span>` : ""}
+                    ${ve("tom") && tomFinal ? `<span>Tom: ${e(tomFinal)}</span>` : ""}
+                    ${ve("categorias") && categorias.length ? `<span>${e(categorias.join(" · "))}</span>` : ""}
+                    ${ve("notas") && entrada.notas ? `<span>${e(entrada.notas)}</span>` : ""}
                 </div>
             </div>
             <div class="export-corpo">
-                ${renderizarCantico(dados, semitons, entrada.seccoes || null)}
+                <div class="cantico-letra">${renderizarCantico(dados, semitons, entrada.seccoes || null, { mostrarAcordes: opcoes.incluirAcordes !== false })}</div>
             </div>
             <div class="export-rodape">
-                ${dataCabecalho || ""} · página ${i + 1}/${total}
+                ${ve("cabecalho") && dataCabecalho ? `${e(dataCabecalho)} · ` : ""}página ${i + 1}/${total}
             </div>
         `;
         return pagina;
@@ -312,13 +325,15 @@ const ExportService = {
 // 5. INTERFACE DE UTILIZADOR (UI)
 // ============================================================================
 const ExportUI = {
+    // As mesmas opções do menu "Mostrar" da folha (menos o botão "Abrir cântico"), mais os acordes
+    opcoesIncluir: () => window.Cancioneiro.visibilidade.OPCOES.folha.filter(([chave]) => chave !== "abrir"),
+
     obterOpcoes: () => ({
         formato: document.getElementById("painel-exportacao")?.dataset.formato || "pdf",
-        incluirNomeMomento: document.getElementById("exp-momento")?.checked,
-        incluirNomeCantico: document.getElementById("exp-cantico")?.checked,
-        incluirTom: document.getElementById("exp-tom")?.checked,
-        incluirTitulosSeccao: document.getElementById("exp-seccoes")?.checked,
-        incluirAcordes: document.getElementById("exp-acordes")?.checked
+        ocultar: ExportUI.opcoesIncluir()
+            .map(([chave]) => chave)
+            .filter(chave => document.getElementById(`exp-${chave}`)?.checked === false),
+        incluirAcordes: document.getElementById("exp-acordes")?.checked !== false
     }),
 
     fechar: () => {
@@ -343,6 +358,12 @@ const ExportUI = {
         overlay.onclick = (e) => e.target === overlay && ExportUI.fechar();
 
         const formato = painel.dataset.formato;
+        // Começa igual ao que se está a ver na folha; mudar aqui não muda o ecrã
+        const ocultasNoEcra = typeof ocultarAtualFolha === "function" ? ocultarAtualFolha() : [];
+        const opcoesIncluir = [
+            ...ExportUI.opcoesIncluir().map(([chave, rotulo]) => [`exp-${chave}`, rotulo, !ocultasNoEcra.includes(chave)]),
+            ["exp-acordes", "Acordes", window.Cancioneiro.preferencias.obter("mostrarAcordes")]
+        ];
         painel.innerHTML = `
             <div class="painel-conteudo">
                 <div class="painel-cabecalho">
@@ -360,8 +381,8 @@ const ExportUI = {
                     <div class="definicao-grupo">
                         <label>Incluir</label>
                         <div class="export-opcoes">
-                            ${[['exp-momento', 'Nome do momento'], ['exp-cantico', 'Nome do cântico'], ['exp-tom', 'Tom original / selecionado'], ['exp-seccoes', 'Títulos de estrofes/refrão'], ['exp-acordes', 'Acordes']]
-                                .map(([id, label]) => `<label class="export-opcao"><input type="checkbox" id="${id}" checked> ${label}</label>`).join('')}
+                            ${opcoesIncluir
+                                .map(([id, label, marcado]) => `<label class="export-opcao"><input type="checkbox" id="${id}" ${marcado ? "checked" : ""}> ${escaparHtml(label)}</label>`).join('')}
                         </div>
                     </div>
                     <div id="export-status" class="export-status"></div>

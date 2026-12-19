@@ -14,7 +14,8 @@
 			function gtag() { dataLayer.push(arguments); }
 			gtag('js', new Date());
 
-			gtag('config', 'G-1WRP9RXLEM');
+			// Cada página envia o seu próprio page_view (com o nome da folha ou do cântico)
+			gtag('config', 'G-1WRP9RXLEM', { send_page_view: false });
 		</script>
 		<!-- End Google tag (gtag.js) -->
 	</head>

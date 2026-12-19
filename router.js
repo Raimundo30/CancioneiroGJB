@@ -14,9 +14,30 @@ function navigate(path, params = {}) {
 	location.hash = `#${path}${query ? `?${query}` : ""}`;
 }
 
+// -----------------------------------------------------------------------------
+// Eventos de cada página
+// Cada página regista os seus eventos no document/window com o sinal da página:
+//   document.addEventListener("...", fn, { signal: Cancioneiro.sinalPagina() })
+// Ao mudar de página o sinal é cancelado e esses eventos saem todos sozinhos.
+// As páginas guardam o sinal logo no início e, depois de cada espera (rede),
+// param se ele já tiver sido cancelado (o utilizador já mudou de página).
+// -----------------------------------------------------------------------------
+
+window.Cancioneiro = window.Cancioneiro || {};
+let _controladorPagina = new AbortController();
+
+window.Cancioneiro.sinalPagina = function () {
+	return _controladorPagina.signal;
+};
+
 function resolveRoute() {
 	const { path, params } = getRoute();
 	const id = params.get("id");
+
+	_controladorPagina.abort();
+	_controladorPagina = new AbortController();
+	// O que estava escondido na página anterior (menu "Mostrar") não passa para a seguinte
+	window.Cancioneiro.visibilidade?.limpar();
 
 	switch (path) {
 		case "/":
@@ -42,6 +63,9 @@ function resolveRoute() {
 		default:
 			renderHome();
 	}
+
+	// O painel de definições ajusta-se à página nova
+	document.dispatchEvent(new CustomEvent("pagina-alterada", { detail: { path } }));
 }
 
 // -----------------------------------------------------------------------------
@@ -52,7 +76,6 @@ function resolveRoute() {
 // pede-se confirmação. A proteção é retirada sempre que se muda de página.
 // -----------------------------------------------------------------------------
 
-window.Cancioneiro = window.Cancioneiro || {};
 let _haAlteracoesPorGravar = null;
 let _hashAtual = location.hash;
 

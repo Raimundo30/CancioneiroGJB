@@ -23,12 +23,12 @@ class TranspComp extends HTMLElement {
 		this.dataset.ready = "true";
 		
 		this.innerHTML = `
-			<div id="transp-comp-inner">
-				<!-- Botões de transposição -->
-				<button id="btn-transp-menos">−</button>
-				<span   id="spn-transp-valor">...</span>
-				<button id="btn-transp-mais">+</button>
-				<button id="btn-transp-reset" class="btn-texto">Repor</button>
+			<div class="transp-comp-inner">
+				<!-- Botões de transposição (classes e não IDs: há um componente por cântico) -->
+				<button class="btn-transp-menos" title="Descer meio tom">−</button>
+				<span   class="spn-transp-valor">...</span>
+				<button class="btn-transp-mais" title="Subir meio tom">+</button>
+				<button class="btn-transp-reset btn-texto">Repor</button>
 			</div>
 		`;
 	}

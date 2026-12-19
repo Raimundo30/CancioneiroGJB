@@ -50,13 +50,16 @@
 				</label>
 			</div>
 
-			<!-- Ocultar meta -->
-			<div class="definicao-grupo toggle folha cantico">
-				<span>Ocultar meta</span>
-				<label class="switch">
-					<input type="checkbox" id="toggle-meta">
-					<span class="slider round"></span>
-				</label>
+			<!-- Mostrar: o que se vê além da letra e dos acordes (lista preenchida pelo painel.js) -->
+			<div class="definicao-grupo folha cantico editor-folha" id="grupo-mostrar">
+				<button class="btn-normal btn-texto" id="btn-mostrar" aria-expanded="false">Mostrar…</button>
+				<div id="lista-mostrar" class="lista-mostrar oculto">
+					<p class="painel-nota" id="nota-mostrar"></p>
+					<div class="export-opcoes" id="opcoes-mostrar"></div>
+					<div class="painel-botoes-linha">
+						<button class="btn-normal btn-texto" id="btn-repor-mostrar">Repor</button>
+					</div>
+				</div>
 			</div>
 		</div>
 
