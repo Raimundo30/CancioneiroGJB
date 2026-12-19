@@ -4,7 +4,7 @@
 //   3. Tamanho da letra dos cânticos (um só "resize" para toda a app)
 //   4. Pequenas ajudas (datas, QR code)
 
-import { apresentarTom } from "./parser.js";
+import { converterAcorde, lerCapo, tonalidade } from "./parser.js";
 
 // =============================================================================
 // 1. PAINEL LATERAL E JANELA
@@ -179,19 +179,25 @@ class NavComp extends HTMLElement {
 customElements.define("nav-comp", NavComp);
 
 /**
- * Transposição: − tom +  Repor.
+ * Transposição e capo: − tom +  [capo]  Repor.
  *   const t = document.createElement("transp-comp");
- *   t.configurar({ tom: "G", semitons: 2, referencia: 0, notacao: "latino" });
- *   t.addEventListener("transposicao", e => ... e.detail.semitons ...);
- * "referencia" é o valor para onde "Repor" volta (numa folha: o tom definido no editor).
+ *   t.configurar({ tom: "C", capoOriginal: 4, semitons: 0, capo: null, notacao: "latino" });
+ *   t.addEventListener("transposicao", e => ... e.detail.semitons, e.detail.capo ...);
+ * tom é o das formas escritas; o valor mostrado é o tom que soa e, com capo, as formas: "Mi (Dó)".
+ * semitons é quanto sobe o tom que soa; capo é o escolhido (null = o do cântico).
+ * referencia / capoReferencia são os valores para onde "Repor" volta
+ * (numa folha: os definidos no editor da folha).
  * O componente atualiza-se sozinho e avisa com o evento "transposicao" (sobe no DOM).
  */
 class TranspComp extends HTMLElement {
 	constructor() {
 		super();
 		this.tom = "";
+		this.capoOriginal = 0;
 		this.semitons = 0;
+		this.capo = 0;
 		this.referencia = 0;
+		this.capoReferencia = 0;
 		this.notacao = "anglo";
 	}
 
@@ -199,24 +205,36 @@ class TranspComp extends HTMLElement {
 		if (this.dataset.pronto === "true") return;
 		this.dataset.pronto = "true";
 		this.classList.add("transp-comp");
+		const opcoesCapo = Array.from({ length: 12 }, (_, n) =>
+			`<option value="${n}">${n === 0 ? "Sem capo" : `Capo ${n}`}</option>`).join("");
 		this.innerHTML = `
 			<div class="transp-comp-inner">
 				<button type="button" class="btn-transp-menos" title="Descer meio tom">−</button>
 				<span   class="spn-transp-valor"></span>
 				<button type="button" class="btn-transp-mais" title="Subir meio tom">+</button>
+				<select class="sel-transp-capo" title="Capo (traste)" aria-label="Capo">${opcoesCapo}</select>
 				<button type="button" class="btn-transp-reset btn-texto">Repor</button>
 			</div>
 		`;
-		this.querySelector(".btn-transp-menos").addEventListener("click", () => this._mudar((this.semitons - 1) % 12));
-		this.querySelector(".btn-transp-mais").addEventListener("click", () => this._mudar((this.semitons + 1) % 12));
-		this.querySelector(".btn-transp-reset").addEventListener("click", () => this._mudar(this.referencia));
+		this.querySelector(".btn-transp-menos").addEventListener("click", () => this._mudar((this.semitons - 1) % 12, this.capo));
+		this.querySelector(".btn-transp-mais").addEventListener("click", () => this._mudar((this.semitons + 1) % 12, this.capo));
+		this.querySelector(".sel-transp-capo").addEventListener("change", (e) => this._mudar(this.semitons, Number(e.target.value)));
+		this.querySelector(".btn-transp-reset").addEventListener("click", () => this._mudar(this.referencia, this.capoReferencia));
 		this.atualizar();
 	}
 
-	configurar({ tom = this.tom, semitons = this.semitons, referencia = this.referencia, notacao = this.notacao } = {}) {
+	configurar({
+		tom = this.tom, capoOriginal = this.capoOriginal, semitons = this.semitons, capo,
+		referencia = this.referencia, capoReferencia, notacao = this.notacao
+	} = {}) {
 		this.tom = tom || "";
+		this.capoOriginal = lerCapo(capoOriginal);
 		this.semitons = Number(semitons) || 0;
 		this.referencia = Number(referencia) || 0;
+		// Sem capo escolhido: o do cântico
+		this.capo = capo === undefined ? this.capo : (capo === null ? this.capoOriginal : lerCapo(capo));
+		this.capoReferencia = capoReferencia === undefined || capoReferencia === null
+			? this.capoOriginal : lerCapo(capoReferencia);
 		this.notacao = notacao;
 		this.atualizar();
 		return this;
@@ -225,16 +243,23 @@ class TranspComp extends HTMLElement {
 	atualizar() {
 		const valor = this.querySelector(".spn-transp-valor");
 		if (!valor) return; // ainda não está na página
-		valor.textContent = apresentarTom(this.tom, this.semitons, this.notacao) || "…";
-		this.querySelector(".btn-transp-reset").disabled = this.semitons === this.referencia;
+		const t = tonalidade({ tom: this.tom, capoOriginal: this.capoOriginal, semitons: this.semitons, capo: this.capo });
+		const soa = converterAcorde(t.soa, this.notacao);
+		const formas = converterAcorde(t.formas, this.notacao);
+		valor.textContent = soa ? (t.capo ? `${soa} (${formas})` : soa) : "…";
+		valor.title = soa ? (t.capo ? `Soa em ${soa}; acordes de ${formas} com capo ${t.capo}` : `Soa em ${soa}`) : "";
+		this.querySelector(".sel-transp-capo").value = String(t.capo);
+		this.querySelector(".btn-transp-reset").disabled =
+			this.semitons === this.referencia && this.capo === this.capoReferencia;
 	}
 
-	_mudar(novo) {
-		if (novo === -0) novo = 0;
-		if (novo === this.semitons) return;
-		this.semitons = novo;
+	_mudar(semitons, capo) {
+		if (semitons === -0) semitons = 0;
+		if (semitons === this.semitons && capo === this.capo) return;
+		this.semitons = semitons;
+		this.capo = capo;
 		this.atualizar();
-		this.dispatchEvent(new CustomEvent("transposicao", { detail: { semitons: novo }, bubbles: true }));
+		this.dispatchEvent(new CustomEvent("transposicao", { detail: { semitons, capo }, bubbles: true }));
 	}
 }
 customElements.define("transp-comp", TranspComp);

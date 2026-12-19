@@ -59,7 +59,7 @@ export async function renderEditorCantico(canticoId) {
 				</div>
 				<div class="form-grupo">
 					<label>Capo</label>
-					<input type="number" id="edit-capo" min="0" max="12" placeholder="Traste">
+					<input type="number" id="edit-capo" min="0" max="11" placeholder="Traste">
 				</div>
 				<div class="form-grupo">
 					<label>Categorias</label>
@@ -428,7 +428,8 @@ function stringifyLinhaEditor(linhaObj) {
 	for (let ac of acordesOrd) {
 		// Validação de segurança para garantir a colagem restrita ao tamanho (os limites agora são geridos nos eventos)
 		const p = Math.max(0, Math.min(ac.posicao, textoBase.length));
-		textoBase = textoBase.slice(0, p) + `[${ac.acorde}]` + textoBase.slice(p);
+		// Grava-se sempre em notação anglo-saxónica e com "♭" (fase 5)
+		textoBase = textoBase.slice(0, p) + `[${parser.converterAcorde(ac.acorde, "anglo")}]` + textoBase.slice(p);
 	}
 	return textoBase;
 }
@@ -458,6 +459,8 @@ async function carregarDadosCantico(canticoId, indiceGlobal) {
 	
 	canticoCache.id = canticoId;
 	canticoCache.meta = { ...dadosParsed.meta };
+	// O capo vem do {capo} do ChordPro; se só existir no campo, usa-se o campo
+	if (!canticoCache.meta.capo && docData.capo) canticoCache.meta.capo = String(docData.capo);
 	
 	// Carrega sections com o novo formato interno
 	canticoCache.sections = dadosParsed.sections.map(sec => {
@@ -1098,11 +1101,13 @@ function gerarChordPro() {
 	m.title = document.getElementById("edit-titulo").value.trim();
 	m.subtitle = document.getElementById("edit-subtitulo").value.trim();
 	m.author = document.getElementById("edit-autor").value.trim();
-	m.capo = document.getElementById("edit-capo").value.trim();
+	// Capo de 1 a 11; 0 ou vazio = sem capo
+	const capo = parser.lerCapo(document.getElementById("edit-capo").value.trim());
+	m.capo = capo ? String(capo) : "";
 	
-	const notacao = preferencias.obter("notacao");
+	// O tom grava-se em notação anglo-saxónica e com "♭", seja qual for a notação escolhida
 	let tomInput = document.getElementById("edit-tom").value.trim();
-	if (tomInput && notacao === "latino") {
+	if (tomInput) {
 		tomInput = parser.converterAcorde(tomInput, "anglo");
 	}
 	m.key = tomInput;
@@ -1129,7 +1134,7 @@ function gerarChordPro() {
 		(sec.linhas || []).forEach(linha => {
 			if (sec.type === "instrumental") {
 				// Reagrupa os acordes individuais no formato [A B G]
-				const acordes = (linha?.acordes || []).map(a => a.acorde).filter(Boolean);
+				const acordes = (linha?.acordes || []).map(a => a.acorde).filter(Boolean).map(a => parser.converterAcorde(a, "anglo"));
 				cho += acordes.length ? `[${acordes.join(" ")}]` : "";
 			} else {
 				cho += stringifyLinhaEditor(linha);
@@ -1153,7 +1158,8 @@ function renderizarPreview() {
 	
 	let detalhes = [];
 	if (dados.meta.author) detalhes.push(dados.meta.author);
-	if (dados.meta.key) detalhes.push(`Tom: ${parser.converterAcorde(dados.meta.key, preferencias.obter("notacao"))}`);
+	const tom = parser.descreverTom(parser.tonalidade({ tom: dados.meta.key, capoOriginal: dados.meta.capo }), preferencias.obter("notacao"));
+	if (tom) detalhes.push(`Tom: ${tom}`);
 	if (canticoCache.meta.categorias && canticoCache.meta.categorias.length > 0) detalhes.push(canticoCache.meta.categorias.join(" · "));
 	document.getElementById("preview-detalhes").textContent = detalhes.join(" · ");
 

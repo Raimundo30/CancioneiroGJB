@@ -2,7 +2,7 @@
 
 import { sinalPagina } from "./router.js";
 import { preferencias } from "./preferencias.js";
-import { apresentarTom, escaparHtml } from "./parser.js";
+import { tonalidade, descreverTom, escaparHtml } from "./parser.js";
 
 export class Pesquisa {
 	constructor(container, indice, aoSelecionar, opcoes = {}) {
@@ -141,7 +141,8 @@ export class Pesquisa {
 		const notacao = preferencias.obter("notacao");
 
 		filtrados.forEach(cantico => {
-			const tomApresentado = apresentarTom(cantico.tom, 0, notacao);
+			// "Mi (Dó · capo 4)" quando o cântico tem capo; senão, só o tom
+			const tomApresentado = descreverTom(tonalidade({ tom: cantico.tom, capoOriginal: cantico.capo }), notacao);
 
 			const li = document.createElement("li");
 			li.className = "pesquisa-item";

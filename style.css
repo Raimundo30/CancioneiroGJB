@@ -636,7 +636,27 @@ button.btn-normal:disabled,
 	min-width: 2rem;
 	padding: 0 0.3rem;
 	text-align: center;
+	white-space: nowrap;
 	color: var(--cor-contorno-secundario);
+}
+
+/* Capo: ao lado do − tom + (fase 5) */
+.sel-transp-capo {
+	height: 1.8rem;
+	margin: 0 0.15rem;
+	padding: 0 0.2rem;
+	background: var(--cor-fundo-secundario);
+	border: 1px solid var(--cor-contorno-secundario);
+	border-radius: 4px;
+	font-size: var(--font-size-btn);
+	color: var(--cor-contorno-secundario);
+	cursor: pointer;
+}
+
+.sel-transp-capo:hover {
+	background: var(--cor-hover);
+	border-color: var(--cor-texto-secundario);
+	color: var(--cor-texto-secundario);
 }
 
 /* --- Botões Transparentes --- */

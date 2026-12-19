@@ -93,6 +93,27 @@ export const preferencias = (function () {
 		}));
 	}
 
+	// --- Capo por cântico (localStorage): só se guarda quando é diferente do capo do cântico ---
+	// Devolve null quando não há escolha (usa-se o capo do cântico)
+	function obterCapo(canticoId) {
+		const val = localStorage.getItem(`capo_${canticoId}`);
+		if (val === null) return null;
+		const n = parseInt(val, 10);
+		return Number.isFinite(n) && n >= 0 && n < 12 ? n : null;
+	}
+
+	function definirCapo(canticoId, capo, capoOriginal = 0) {
+		const valor = parseInt(capo, 10);
+		if (!Number.isFinite(valor) || valor < 0 || valor > 11 || valor === capoOriginal) {
+			localStorage.removeItem(`capo_${canticoId}`);
+		} else {
+			localStorage.setItem(`capo_${canticoId}`, String(valor));
+		}
+		document.dispatchEvent(new CustomEvent("transposicao-alterada", {
+			detail: { canticoId, capo: obterCapo(canticoId) }
+		}));
+	}
+
 	// Notação e acordes, como o parser os pede para desenhar um cântico
 	function opcoesDesenho() {
 		return { notacao: obter("notacao"), mostrarAcordes: obter("mostrarAcordes") };
@@ -105,7 +126,9 @@ export const preferencias = (function () {
 		obterTransposicao,
 		alterarTransposicao,
 		definirTransposicao,
-		resetarTransposicao
+		resetarTransposicao,
+		obterCapo,
+		definirCapo
 	};
 
 })();

@@ -6,7 +6,7 @@ import { navigate, sinalPagina } from "./router.js";
 import { dbApi } from "./db-init.js";
 import * as folhas from "./folhas.js";
 import { preferencias, visibilidade } from "./preferencias.js";
-import { parseChordPro, renderizarCantico, apresentarTom, escaparHtml } from "./parser.js";
+import { parseChordPro, renderizarCantico, lerCapo, tonalidade, descreverTom, escaparHtml } from "./parser.js";
 import { abrirJanela, criarTransposicao, ajustarTodasAsLetras, dataPorExtenso, urlQRCode } from "./ui.js";
 import { abrirOverlayExportacao } from "./exportador.js";
 
@@ -20,7 +20,8 @@ export const estadoFolha = {
 	canticosCache: {},
 	momentoAtivo: 0,
 	ocultarLocal: null,	// menu "Mostrar": escolha deste dispositivo para a folha aberta (null = predefinição da folha)
-	tonsDaFolha: {}		// tons definidos no editor da folha (para o "Repor" da transposição)
+	tonsDaFolha: {},	// tons definidos no editor da folha (para o "Repor" da transposição)
+	caposDaFolha: {}	// capos definidos no editor da folha (null = o capo do cântico)
 };
 
 /** Prepara o estado para uma folha que se acabou de abrir */
@@ -32,7 +33,7 @@ export async function abrirFolhaNoEstado(folha) {
 	estadoFolha.indice = await dbApi.carregarIndice();
 }
 
-/** Um cântico da folha: { meta (do índice), dados (ChordPro lido) }, ou null se já não existir */
+/** Um cântico da folha: { meta (do índice), dados (ChordPro lido), capo (do cântico) }, ou null se já não existir */
 export async function carregarCantico(canticoId) {
 	if (estadoFolha.canticosCache[canticoId]) return estadoFolha.canticosCache[canticoId];
 
@@ -42,7 +43,8 @@ export async function carregarCantico(canticoId) {
 	const docData = await dbApi.carregarCantico(canticoId);
 	if (!docData) return null;
 
-	estadoFolha.canticosCache[canticoId] = { meta, dados: parseChordPro(docData.conteudoChordPro) };
+	const dados = parseChordPro(docData.conteudoChordPro);
+	estadoFolha.canticosCache[canticoId] = { meta, dados, capo: lerCapo(dados.meta.capo || docData.capo) };
 	return estadoFolha.canticosCache[canticoId];
 }
 
@@ -57,20 +59,25 @@ export function obterEntrada(momentoId, canticoId) {
 
 /**
  * Desenha um cântico de uma folha.
- * @param {object} entrada - { canticoId, seccoes, tom, notas } da folha
+ * @param {object} entrada - { canticoId, seccoes, tom, capo, notas } da folha
+ *   tom: semitons do tom que soa; capo: capo escolhido (sem ele, o do cântico)
  * @param {object} momento - o momento onde está
  * @param {object} canticoData - de carregarCantico()
  * @param {object} opcoes
  *   edicao: true no editor (botões editar/remover; sem autor nem categorias)
- *   referencia: semitons para onde o "Repor" da transposição volta
- *   aoTranspor(semitons), aoEditar(), aoRemover()
+ *   referencia, capoReferencia: para onde o "Repor" volta (semitons; capo, null = o do cântico)
+ *   aoTranspor(semitons, capo), aoEditar(), aoRemover()
  */
 export function desenharCanticoDaFolha(entrada, momento, canticoData, opcoes = {}) {
-	const { edicao = false, referencia = 0, aoTranspor = null, aoEditar = null, aoRemover = null } = opcoes;
+	const { edicao = false, referencia = 0, capoReferencia = null, aoTranspor = null, aoEditar = null, aoRemover = null } = opcoes;
 	const desenho = preferencias.opcoesDesenho();
 	const { meta, dados } = canticoData;
+	const capoOriginal = canticoData.capo || 0;
 	const semitons = entrada.tom || 0;
+	const capo = capoDaEntrada(entrada);
 	const tomOriginal = dados.meta.key || meta.tom;
+	const t = tonalidade({ tom: tomOriginal, capoOriginal, semitons, capo });
+	const tomCantico = descreverTom(tonalidade({ tom: tomOriginal, capoOriginal }), desenho.notacao);
 	const autor = dados.meta.author || meta.autor;
 	const categorias = Array.isArray(meta.categorias) ? meta.categorias : [];
 
@@ -83,19 +90,21 @@ export function desenharCanticoDaFolha(entrada, momento, canticoData, opcoes = {
 			<div class="folha-cantico-info">
 				<span class="folha-cantico-titulo">${escaparHtml(dados.meta.title || meta.titulo)}</span>
 				${!edicao && autor ? `<span class="folha-cantico-autor">${escaparHtml(autor)}</span>` : ""}
-				<span class="folha-cantico-tom">Tom: ${escaparHtml(apresentarTom(tomOriginal, 0, desenho.notacao))}</span>
+				${tomCantico ? `<span class="folha-cantico-tom">Tom: ${escaparHtml(tomCantico)}</span>` : ""}
 				${!edicao && categorias.length ? `<span class="folha-cantico-categorias">${escaparHtml(categorias.join(" · "))}</span>` : ""}
 				${entrada.notas ? `<span class="folha-cantico-notas">${escaparHtml(entrada.notas)}</span>` : ""}
 			</div>
 			<div class="btn-main btn-normal"></div>
 		</div>
-		<div class="cantico-letra">${renderizarCantico(dados, semitons, entrada.seccoes, desenho)}</div>
+		<div class="cantico-letra">${renderizarCantico(dados, t.desvio, entrada.seccoes, { ...desenho, tom: tomOriginal })}</div>
 	`;
 
 	const botoes = div.querySelector(".btn-main");
 	if (desenho.mostrarAcordes) {
-		const transp = criarTransposicao({ tom: tomOriginal, semitons, referencia, notacao: desenho.notacao });
-		transp.addEventListener("transposicao", (e) => aoTranspor?.(e.detail.semitons));
+		const transp = criarTransposicao({
+			tom: tomOriginal, capoOriginal, semitons, capo, referencia, capoReferencia, notacao: desenho.notacao
+		});
+		transp.addEventListener("transposicao", (e) => aoTranspor?.(e.detail.semitons, e.detail.capo));
 		botoes.appendChild(transp);
 	}
 
@@ -113,6 +122,19 @@ export function desenharCanticoDaFolha(entrada, momento, canticoData, opcoes = {
 		botoes.append(editar, remover);
 	}
 	return div;
+}
+
+// Capo escolhido numa entrada da folha (null = o capo do cântico)
+export function capoDaEntrada(entrada) {
+	const n = entrada?.capo;
+	return Number.isInteger(n) && n >= 0 && n < 12 ? n : null;
+}
+
+/** Muda o tom e o capo de uma entrada; o capo igual ao do cântico não se grava */
+export function transporEntrada(entrada, semitons, capo, capoOriginal = 0) {
+	entrada.tom = semitons;
+	if (capo === undefined || capo === null || capo === capoOriginal) delete entrada.capo;
+	else entrada.capo = capo;
 }
 
 function botao(classe, titulo, texto) {
@@ -214,9 +236,11 @@ function chaveTom(momentoId, canticoId) {
 
 function guardarTonsDaFolha(folha) {
 	estadoFolha.tonsDaFolha = {};
+	estadoFolha.caposDaFolha = {};
 	folha.momentos.forEach(momento => {
 		momento.canticos.forEach(entrada => {
 			estadoFolha.tonsDaFolha[chaveTom(momento.id, entrada.canticoId)] = entrada.tom || 0;
+			estadoFolha.caposDaFolha[chaveTom(momento.id, entrada.canticoId)] = capoDaEntrada(entrada);
 		});
 	});
 }
@@ -225,18 +249,27 @@ function tomDaFolha(momentoId, canticoId) {
 	return estadoFolha.tonsDaFolha?.[chaveTom(momentoId, canticoId)] || 0;
 }
 
+function capoDaFolha(momentoId, canticoId) {
+	return estadoFolha.caposDaFolha?.[chaveTom(momentoId, canticoId)] ?? null;
+}
+
 /** Grava as preferências deste dispositivo para a folha aberta */
 export function guardarPrefsLocais(folha) {
 	const prefs = {
 		verPaginas: folha.verPaginas || false,
-		transposicoes: {}
+		transposicoes: {},
+		capos: {}
 	};
 
-	// Só se guarda o tom quando é diferente do que o editor da folha definiu
+	// Só se guardam o tom e o capo quando são diferentes do que o editor da folha definiu
+	// (no capo, null = o capo do cântico)
 	folha.momentos.forEach(momento => {
 		momento.canticos.forEach(cantico => {
 			if ((cantico.tom || 0) !== tomDaFolha(momento.id, cantico.canticoId)) {
 				prefs.transposicoes[cantico.canticoId] = cantico.tom || 0;
+			}
+			if (capoDaEntrada(cantico) !== capoDaFolha(momento.id, cantico.canticoId)) {
+				prefs.capos[cantico.canticoId] = capoDaEntrada(cantico);
 			}
 		});
 	});
@@ -261,6 +294,17 @@ function aplicarPrefsLocais(folha, prefs) {
 				if (prefs.transposicoes[cantico.canticoId] !== undefined) {
 					cantico.tom = prefs.transposicoes[cantico.canticoId];
 				}
+			});
+		});
+	}
+
+	if (prefs.capos) {
+		folha.momentos.forEach(momento => {
+			momento.canticos.forEach(cantico => {
+				if (!(cantico.canticoId in prefs.capos)) return;
+				const capo = prefs.capos[cantico.canticoId];
+				if (capo === null) delete cantico.capo;
+				else cantico.capo = capo;
 			});
 		});
 	}
@@ -325,8 +369,9 @@ async function renderizarFolha() {
 
 			secDiv.appendChild(desenharCanticoDaFolha(entrada, momento, canticoData, {
 				referencia: tomDaFolha(momento.id, entrada.canticoId),
-				aoTranspor: (semitons) => {
-					entrada.tom = semitons;
+				capoReferencia: capoDaFolha(momento.id, entrada.canticoId),
+				aoTranspor: (semitons, capo) => {
+					transporEntrada(entrada, semitons, capo, canticoData.capo);
 					guardarPrefsLocais(estadoFolha.folha);
 					renderizarFolha();
 				}

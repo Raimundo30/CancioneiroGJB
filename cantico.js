@@ -3,7 +3,7 @@
 import { getRoute, navigate, sinalPagina } from "./router.js";
 import { dbApi } from "./db-init.js";
 import { preferencias, visibilidade } from "./preferencias.js";
-import { parseChordPro, renderizarCantico, converterAcorde } from "./parser.js";
+import { parseChordPro, renderizarCantico, lerCapo, tonalidade, descreverTom } from "./parser.js";
 import { abrirPainel, ajustarTamanhoLetra } from "./ui.js";
 import { Pesquisa } from "./pesquisa.js";
 
@@ -81,25 +81,27 @@ async function initCantico(canticoIdParam) {
 
 	// Faz parse
 	const dadosCantico = parseChordPro(docData.conteudoChordPro);
+	// tomOriginal e capoOriginal: o tom das formas escritas e o capo do cântico
 	const tomOriginal  = dadosCantico.meta.key || meta.tom;
+	const capoOriginal = lerCapo(dadosCantico.meta.capo || docData.capo);
 
 	aplicarVisibilidadeCantico();
-	preencheHeader(dadosCantico, meta, tomOriginal);
-	registaEventos(canticoId, indice);
+	preencheHeader(dadosCantico, meta, tomOriginal, capoOriginal);
+	registaEventos(canticoId, indice, capoOriginal);
 
 	// Renderiza a letra pela primeira vez
-	atualizaCantico(dadosCantico, canticoId, tomOriginal);
+	atualizaCantico(dadosCantico, canticoId, tomOriginal, capoOriginal);
 
 	// Re-renderiza quando a preferência de mostrarAcordes, a notação ou o que se vê é alterado
 	document.addEventListener("preferencia-alterada", () => {
 		aplicarVisibilidadeCantico();
-		atualizaCantico(dadosCantico, canticoId, tomOriginal);
-		preencheHeader(dadosCantico, meta, tomOriginal);
+		atualizaCantico(dadosCantico, canticoId, tomOriginal, capoOriginal);
+		preencheHeader(dadosCantico, meta, tomOriginal, capoOriginal);
 	}, { signal: sinal });
 
 	// Re-renderiza quando a transposição é alterada
 	document.addEventListener("transposicao-alterada", () => {
-		atualizaCantico(dadosCantico, canticoId, tomOriginal);
+		atualizaCantico(dadosCantico, canticoId, tomOriginal, capoOriginal);
 	}, { signal: sinal });
 
 	// Botão voltar
@@ -128,21 +130,23 @@ async function initCantico(canticoIdParam) {
  * @param {object} dadosCantico - Resultado do parseChordPro()
  * @param {string} canticoId
  */
-function atualizaCantico(dadosCantico, canticoId, tomOriginal) {
+function atualizaCantico(dadosCantico, canticoId, tomOriginal, capoOriginal = 0) {
 	const container = document.getElementById("cantico-letra");
     if (!container) return; // Página já não está ativa / DOM removido
 
 	const desenho  = preferencias.opcoesDesenho();
 	const semitons = preferencias.obterTransposicao(canticoId);
+	const capo     = preferencias.obterCapo(canticoId); // null = o capo do cântico
+	const t        = tonalidade({ tom: tomOriginal, capoOriginal, semitons, capo });
 
-	// Transposição (o componente mostra o tom e desliga o "Repor" sozinho)
+	// Transposição e capo (o componente mostra o tom e desliga o "Repor" sozinho)
 	const transp = document.getElementById("transp-comp");
 	if (!transp) return;
 	transp.classList.toggle("oculto", !desenho.mostrarAcordes);
-	transp.configurar({ tom: tomOriginal, semitons, referencia: 0, notacao: desenho.notacao });
+	transp.configurar({ tom: tomOriginal, capoOriginal, semitons, capo, referencia: 0, capoReferencia: null, notacao: desenho.notacao });
 
-	// Renderiza cântico
-	container.innerHTML = renderizarCantico(dadosCantico, semitons, null, desenho);
+	// Renderiza cântico: os acordes escritos movem-se do tom que soa menos o capo
+	container.innerHTML = renderizarCantico(dadosCantico, t.desvio, null, { ...desenho, tom: tomOriginal });
 	
 	// Executa depois de renderizar (o "resize" é um só para toda a app: ver ui.js)
 	requestAnimationFrame(() => ajustarTamanhoLetra(container));
@@ -159,7 +163,7 @@ function aplicarVisibilidadeCantico() {
 // SECÇÃO 3: funções de inicialização e eventos
 // -----------------------------------------------------------------------------
 
-function registaEventos(canticoId, indice) {
+function registaEventos(canticoId, indice, capoOriginal = 0) {
 	const currentIndex = indice.findIndex(c => c.id === canticoId);
 
 	// Navegação
@@ -188,9 +192,11 @@ function registaEventos(canticoId, indice) {
 		btnIndice.addEventListener("click", () => abrirIndice(canticoId, indice));
 	}
 
-	// Transposição: o componente diz o valor novo; a preferência guarda-o e avisa a página
+	// Transposição e capo: o componente diz os valores novos; as preferências guardam-nos e avisam a página
 	document.getElementById("transp-comp")?.addEventListener("transposicao", (e) => {
-		preferencias.definirTransposicao(canticoId, e.detail.semitons);
+		const { semitons, capo } = e.detail;
+		if (semitons !== preferencias.obterTransposicao(canticoId)) preferencias.definirTransposicao(canticoId, semitons);
+		if (capo !== (preferencias.obterCapo(canticoId) ?? capoOriginal)) preferencias.definirCapo(canticoId, capo, capoOriginal);
 	});
 
 	// Editar cântico
@@ -217,7 +223,7 @@ function abrirIndice(canticoId, indice) {
 	}
 }
 
-function preencheHeader(dadosCantico, meta, tomOriginal) {
+function preencheHeader(dadosCantico, meta, tomOriginal, capoOriginal = 0) {
 	const canticoMeta = document.getElementById("cantico-meta");
 	if (!canticoMeta) return;
 	const notacao     = preferencias.obter("notacao");
@@ -237,7 +243,9 @@ function preencheHeader(dadosCantico, meta, tomOriginal) {
 	const tomEl = document.getElementById("cantico-tom");
 	const categoriasEl = document.getElementById("cantico-categorias");
 	autorEl.textContent = dadosCantico.meta.author || meta.autor || "";
-	tomEl.textContent = `Tom: ${converterAcorde(tomOriginal, notacao)}`;
+	// O tom do cântico como está escrito: "Tom: Mi (Dó · capo 4)", ou "Tom: Mi" sem capo
+	const tom = descreverTom(tonalidade({ tom: tomOriginal, capoOriginal }), notacao);
+	tomEl.textContent = tom ? `Tom: ${tom}` : "";
 	categoriasEl.textContent = Array.isArray(meta.categorias) ? meta.categorias.join(" · ") : "";
 
 	// Os três elementos ficam sempre na página (escondidos ou não); os " · " só entre os visíveis

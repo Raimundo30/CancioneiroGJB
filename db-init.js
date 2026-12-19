@@ -289,6 +289,7 @@ function entradaIndice(id, data) {
 		subtitulo: data.subtitulo,
 		autor: data.autor,
 		tom: data.tom,
+		capo: data.capo || "",
 		categorias: data.categorias || []
 	};
 }

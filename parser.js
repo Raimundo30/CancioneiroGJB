@@ -5,69 +5,197 @@
 // =============================================================================
 
 // -----------------------------------------------------------------------------
-// SECÇÃO 1: Conversão de notação de acordes (CDEFGAB ↔ Dó Ré Mi...)
+// SECÇÃO 1: Modelo de acordes (ler, escrever, transpor, converter notação)
 // -----------------------------------------------------------------------------
+//
+// Um acorde lê-se uma só vez para { letra, acidente, altura, sufixo }:
+//   letra    0..6 (C D E F G A B / Dó Ré Mi Fá Sol Lá Si)
+//   acidente -1 (♭), 0 ou 1 (#)
+//   altura   0..11 (C = 0, C# = 1, … B = 11)
+//   sufixo   o resto ("m", "7", "maj7", "sus4"…)
+// Aceita "b" e "♭" (os cânticos antigos usam "b"), "#" e a notação latina.
+// Escreve-se sempre com "♭" (decisão da fase 5).
 
-// Mapa de conversão: notação anglo-saxónica → notação latina
-export const ACORDES_PARA_LATINO = {
-	"C": "Dó", "C#": "Dó#", "Db": "Réb",
-	"D": "Ré", "D#": "Ré#", "Eb": "Mib",
-	"E": "Mi",
-	"F": "Fá", "F#": "Fá#", "Gb": "Solb",
-	"G": "Sol", "G#": "Sol#", "Ab": "Láb",
-	"A": "Lá", "A#": "Lá#", "Bb": "Sib",
-	"B": "Si"
-};
+const LETRAS = ["C", "D", "E", "F", "G", "A", "B"];
+const NOMES_LATINOS = ["Dó", "Ré", "Mi", "Fá", "Sol", "Lá", "Si"];
+const ALTURAS_NATURAIS = [0, 2, 4, 5, 7, 9, 11];
 
-// Mapa inverso: notação latina → anglo-saxónica (gerado automaticamente)
-export const ACORDES_PARA_ANGLO = Object.fromEntries(
-	Object.entries(ACORDES_PARA_LATINO).map(([anglo, latino]) => [latino, anglo])
-);
+// Tons que se escrevem com bemóis ou com sustenidos (pela altura da tónica).
+// Dó e Lá m não têm nenhum: aí cada acorde mantém o acidente que tinha.
+// Fá# / Sol♭ escreve-se Fá#; Ré# m / Mi♭ m escreve-se Mi♭ m.
+const TONS_MAIORES_BEMOIS = new Set([5, 10, 3, 8, 1]);			// F B♭ E♭ A♭ D♭
+const TONS_MAIORES_SUSTENIDOS = new Set([7, 2, 9, 4, 11, 6]);	// G D A E B F#
+const TONS_MENORES_BEMOIS = new Set([2, 7, 0, 5, 10, 3]);		// Dm Gm Cm Fm B♭m E♭m
+const TONS_MENORES_SUSTENIDOS = new Set([4, 11, 6, 1, 8]);		// Em Bm F#m C#m G#m
+
+function mod12(n) {
+	return ((Math.round(Number(n) || 0) % 12) + 12) % 12;
+}
 
 /**
- * Converte a nota base de um acorde entre notações.
- * Exemplos:
+ * Lê um acorde simples (sem espaços nem barras). Devolve null se não for um acorde.
+ *   lerAcorde("Bbm7") → { letra: 6, acidente: -1, altura: 10, sufixo: "m7" }
+ *   lerAcorde("Fá#")  → { letra: 3, acidente: 1, altura: 6, sufixo: "" }
+ */
+export function lerAcorde(texto) {
+	if (typeof texto !== "string" || texto === "") return null;
+	let letra = NOMES_LATINOS.findIndex(nome => texto.startsWith(nome));
+	let resto;
+	if (letra !== -1) {
+		resto = texto.slice(NOMES_LATINOS[letra].length);
+	} else {
+		letra = LETRAS.indexOf(texto[0]);
+		if (letra === -1) return null;
+		resto = texto.slice(1);
+	}
+	let acidente = 0;
+	if (resto[0] === "#" || resto[0] === "♯") acidente = 1;
+	else if (resto[0] === "b" || resto[0] === "♭") acidente = -1;
+	if (acidente) resto = resto.slice(1);
+	return { letra, acidente, altura: mod12(ALTURAS_NATURAIS[letra] + acidente), sufixo: resto };
+}
+
+// Nome de uma nota na notação pedida
+function nomeNota(letra, acidente, notacao) {
+	const base = notacao === "latino" ? NOMES_LATINOS[letra] : LETRAS[letra];
+	return base + (acidente > 0 ? "#" : acidente < 0 ? "♭" : "");
+}
+
+// Letra e acidente para uma altura: natural se der; senão, com a alteração pedida
+function notaDaAltura(altura, alteracao) {
+	const natural = ALTURAS_NATURAIS.indexOf(altura);
+	if (natural !== -1) return { letra: natural, acidente: 0 };
+	return alteracao === "♭"
+		? { letra: ALTURAS_NATURAIS.indexOf(mod12(altura + 1)), acidente: -1 }
+		: { letra: ALTURAS_NATURAIS.indexOf(mod12(altura - 1)), acidente: 1 };
+}
+
+/**
+ * Escreve um acorde lido com lerAcorde().
+ * opcoes: semitons (transposição), alteracao ("♭", "#" ou null), notacao ("anglo"/"latino").
+ * Sem transposição, mantém a nota como estava escrita (só "b" passa a "♭").
+ * Com transposição e sem alteracao, segue o acidente do acorde original (♭ → ♭; senão #).
+ */
+export function escreverAcorde(acorde, { semitons = 0, alteracao = null, notacao = "anglo" } = {}) {
+	let nota = acorde;
+	if (mod12(semitons) !== 0) {
+		const preferida = alteracao || (acorde.acidente < 0 ? "♭" : "#");
+		nota = notaDaAltura(mod12(acorde.altura + semitons), preferida);
+	}
+	return nomeNota(nota.letra, nota.acidente, notacao) + acorde.sufixo;
+}
+
+/**
+ * Aplica fn a cada acorde de um texto entre [ ]: separa por espaços ("A D G"),
+ * barras ("A/C#") e tira parênteses ("(Am"). O que não é acorde fica igual ("x2", "(/").
+ */
+function mapearAcordes(texto, fn) {
+	if (typeof texto !== "string" || texto === "") return texto || "";
+	return texto.split(/(\s+|\/)/).map(parte => {
+		const m = parte.match(/^([(\[]*)(.*?)([)\]]*)$/);
+		const acorde = m && lerAcorde(m[2]);
+		return acorde ? m[1] + fn(acorde) + m[3] : parte;
+	}).join("");
+}
+
+/** Transpõe e escreve todos os acordes de um texto (ver escreverAcorde) */
+export function apresentarAcordes(texto, opcoes = {}) {
+	return mapearAcordes(texto, acorde => escreverAcorde(acorde, opcoes));
+}
+
+/**
+ * Converte um acorde para uma notação (lê as duas).
  *   converterAcorde("Am", "latino")  → "Lám"
- *   converterAcorde("F#maj7", "latino") → "Fá#maj7"
+ *   converterAcorde("Bb", "latino")  → "Si♭"
  *   converterAcorde("Lám", "anglo")  → "Am"
  *
- * @param {string} acorde - O acorde a converter (ex: "Am", "F#7", "Lám")
+ * @param {string} acorde - O acorde a converter (ex: "Am", "F#7", "Lám", "(A D/F#)")
  * @param {"latino"|"anglo"} para - Notação de destino
- * @returns {string} O acorde convertido
  */
 export function converterAcorde(acorde, para) {
-	// Sem acorde (ex.: cântico sem tom no índice): nada a converter
-	if (typeof acorde !== "string" || acorde === "") return acorde || "";
-	// Se estiver entre parênteses (ex: "(B F G)"), extrai o interior e converte
-	if (acorde.startsWith("(") && acorde.endsWith(")")) {
-		return "(" + converterAcorde(acorde.slice(1, -1), para) + ")";
-	}
+	return apresentarAcordes(acorde, { notacao: para });
+}
 
-	// Se tiver múltiplos acordes separados por espaço (ex: "A D G")
-	if (acorde.includes(" ")) {
-		return acorde.split(" ").map(parte => converterAcorde(parte, para)).join(" ");
-	}
+// --- Tons ---
 
-	// Se for acorde composto com várias barras (ex: "A/C#/G")
-	if (acorde.includes("/")) {
-		return acorde.split("/").map(parte => converterAcorde(parte, para)).join("/");
-	}
-	
-	const mapa = para === "latino" ? ACORDES_PARA_LATINO : ACORDES_PARA_ANGLO;
+// "m", "m7", "min" são menores; "maj7" não
+function sufixoMenor(sufixo) {
+	return /^m(?!aj)/.test(sufixo || "");
+}
 
-	// Tenta encontrar a nota base mais longa primeiro (ex: "Ab" antes de "A")
-	// Ordena as chaves por comprimento decrescente para evitar matches parciais
-	const chaves = Object.keys(mapa).sort((a, b) => b.length - a.length);
-
-	for (const chave of chaves) {
-	if (acorde.startsWith(chave)) {
-		const sufixo = acorde.slice(chave.length); // ex: "m", "7", "maj7", "m7b5"
-		return mapa[chave] + sufixo;
+function alteracaoDaAltura(altura, menor) {
+	if (menor) {
+		if (TONS_MENORES_BEMOIS.has(altura)) return "♭";
+		if (TONS_MENORES_SUSTENIDOS.has(altura)) return "#";
+	} else {
+		if (TONS_MAIORES_BEMOIS.has(altura)) return "♭";
+		if (TONS_MAIORES_SUSTENIDOS.has(altura)) return "#";
 	}
-	}
+	return null;
+}
 
-	// Se não encontrou correspondência, devolve o acorde sem alteração
-	return acorde;
+/**
+ * Como se escrevem os acidentes num tom: "♭" (Fá, Si♭, Ré m…), "#" (Sol, Ré, Mi m…)
+ * ou null (Dó, Lá m, ou tom que não se lê).
+ */
+export function alteracaoDoTom(tom) {
+	const lido = lerAcorde(String(tom || "").trim());
+	return lido ? alteracaoDaAltura(lido.altura, sufixoMenor(lido.sufixo)) : null;
+}
+
+/**
+ * Transpõe um tom, escrito como se escreve nesse tom (em notação anglo-saxónica).
+ *   transporTom("C", 5) → "F";  transporTom("C", 10) → "B♭";  transporTom("Am", 6) → "E♭m"
+ */
+export function transporTom(tom, semitons = 0) {
+	if (!tom) return "";
+	return mapearAcordes(String(tom).trim(), acorde => {
+		if (mod12(semitons) === 0) return escreverAcorde(acorde);
+		const altura = mod12(acorde.altura + semitons);
+		const alteracao = alteracaoDaAltura(altura, sufixoMenor(acorde.sufixo));
+		return escreverAcorde(acorde, { semitons, alteracao });
+	});
+}
+
+// --- Capo ---
+
+/** Capo como número de 0 a 11 ("4" → 4; vazio, inválido ou fora → 0) */
+export function lerCapo(valor) {
+	const n = parseInt(valor, 10);
+	return Number.isFinite(n) && n > 0 && n < 12 ? n : 0;
+}
+
+/**
+ * O que se toca, a partir do cântico e da escolha de quem toca.
+ *   tom          - tom das formas escritas (campo tom / {key})
+ *   capoOriginal - capo do cântico
+ *   semitons     - quanto sobe o tom que soa (o − / +)
+ *   capo         - capo escolhido (null / undefined = o do cântico)
+ * Devolve { capo, desvio, soa, formas }:
+ *   desvio - semitons a aplicar aos acordes escritos (tom que soa − capo)
+ *   soa    - tom que soa; formas - tom das formas tocadas
+ *   Ex.: grão de trigo (C, capo 4), sem escolha → { capo: 4, desvio: 0, soa: "E", formas: "C" }
+ */
+export function tonalidade({ tom = "", capoOriginal = 0, semitons = 0, capo = null } = {}) {
+	const original = lerCapo(capoOriginal);
+	const escolhido = capo === null || capo === undefined || capo === "" ? original : lerCapo(capo);
+	const desvio = (Number(semitons) || 0) + original - escolhido;
+	return {
+		capo: escolhido,
+		desvio,
+		soa: transporTom(tom, (Number(semitons) || 0) + original),
+		formas: transporTom(tom, desvio)
+	};
+}
+
+/**
+ * Tom para mostrar: "Mi (Dó · capo 4)", ou só "Mi" sem capo.
+ * @param {object} t - resultado de tonalidade()
+ */
+export function descreverTom(t, notacao = "anglo") {
+	if (!t || !t.soa) return "";
+	const soa = converterAcorde(t.soa, notacao);
+	return t.capo ? `${soa} (${converterAcorde(t.formas, notacao)} · capo ${t.capo})` : soa;
 }
 
 // -----------------------------------------------------------------------------
@@ -244,57 +372,19 @@ export function parseChordPro(texto) {
 // SECÇÃO 4: Transposição de acordes
 // -----------------------------------------------------------------------------
 
-// Escala cromática em sustenidos e bemóis
-const ESCALA_SUSTENIDOS = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
-const ESCALA_BEMOIS     = ["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B♭","B"];
-
 /**
- * Transpõe um acorde um número de semitons.
- * Exemplos:
- *   transporAcorde("Am", 2)  → "Bm"
- *   transporAcorde("F#7", -1) → "F7"
+ * Transpõe um acorde (ou vários: "A D/F#", "(B F G)") um número de semitons.
+ *   transporAcorde("Am", 2)       → "Bm"
+ *   transporAcorde("Bb", 2)       → "C"
+ *   transporAcorde("F", 5, "♭")   → "B♭"   (alteracao: como se escreve o tom de destino)
  *
- * @param {string} acorde - Acorde em notação anglo-saxónica
+ * @param {string} acorde - Acorde (anglo-saxónico ou latino)
  * @param {number} semitons - Número de semitons (positivo = sobe, negativo = desce)
- * @returns {string}
+ * @param {"♭"|"#"|null} alteracao - ver alteracaoDoTom(); null = segue o acorde original
+ * @returns {string} em notação anglo-saxónica
  */
-export function transporAcorde(acorde, semitons) {
-	if (semitons === 0) return acorde;
-
-	// Remove espaços extras
-	acorde = acorde.trim();
-
-	// Se estiver entre parênteses (ex: "(B F G)"), extrai o interior e transpõe
-	if (acorde.startsWith("(") && acorde.endsWith(")")) {
-		return "(" + transporAcorde(acorde.slice(1, -1), semitons) + ")";
-	}
-
-	// Se tiver múltiplos acordes separados por espaço (ex: "A D G")
-	if (acorde.includes(" ")) {
-		return acorde.split(" ").map(parte => transporAcorde(parte, semitons)).join(" ");
-	}
-
-	// Se for acorde composto com várias barras (ex: "A/C#/G")
-	if (acorde.includes("/")) {
-		return acorde.split("/").map(parte => transporAcorde(parte, semitons)).join("/");
-	}
-	
-	// Encontra a nota base (pode ter # ou ♭)
-	const match = acorde.match(/^([A-G][#♭]?)(.*)/);
-	if (!match) return acorde;
-
-	const notaBase = match[1];
-	const sufixo   = match[2];
-
-	// Determina qual escala usar (preferir bemóis se a nota base já usa bemol)
-	const escala = notaBase.includes("♭") ? ESCALA_BEMOIS : ESCALA_SUSTENIDOS;
-
-	const indiceAtual = escala.indexOf(notaBase);
-	if (indiceAtual === -1) return acorde;
-
-	// Calcula o novo índice (o % 12 garante que fica dentro da escala)
-	const novoIndice = ((indiceAtual + semitons) % 12 + 12) % 12;
-	return escala[novoIndice] + sufixo;
+export function transporAcorde(acorde, semitons, alteracao = null) {
+	return apresentarAcordes(String(acorde ?? "").trim(), { semitons, alteracao });
 }
 
 // -----------------------------------------------------------------------------
@@ -324,9 +414,10 @@ export function escaparHtml(valor) {
  * @param {boolean} mostrarAcordes
  * @param {string} notacao - "anglo" ou "latino"
  * @param {number} semitons - transposição a aplicar
+ * @param {"♭"|"#"|null} alteracao - como se escrevem os acidentes no tom de destino
  * @returns {string} HTML da linha
  */
-export function renderizarLinha(tokens, mostrarAcordes, notacao, semitons) {
+export function renderizarLinha(tokens, mostrarAcordes, notacao, semitons, alteracao = null) {
 	// Linha de comentário
 	if (tokens.length === 1 && tokens[0].isComment) {
 		return `<div class="linha-comentario">${escaparHtml(tokens[0].text)}</div>`;
@@ -340,10 +431,7 @@ export function renderizarLinha(tokens, mostrarAcordes, notacao, semitons) {
 	for (const token of tokens) {
 		if (token.chord && mostrarAcordes) {
 			// Transpõe e converte notação
-			let acorde = transporAcorde(token.chord, semitons);
-			if (notacao === "latino") {
-				acorde = converterAcorde(acorde, "latino");
-			}
+			const acorde = apresentarAcordes(token.chord, { semitons, alteracao, notacao });
 			html += `<span class="token">
 			<span class="acorde">${escaparHtml(acorde)}</span>
 			<span class="silaba">${escaparHtml(token.text) || "\u00A0"}</span>
@@ -370,12 +458,16 @@ export function renderizarLinha(tokens, mostrarAcordes, notacao, semitons) {
  * @param {object} dados - Resultado do parseChordPro()
  * @param {number} semitons - transposição
  * @param {string[]|null} seccoesPermitidas - etiquetas a mostrar (null = todas)
- * @param {{notacao?: "anglo"|"latino", mostrarAcordes?: boolean}} opcoes - ver preferencias.opcoesDesenho()
+ * @param {{notacao?: "anglo"|"latino", mostrarAcordes?: boolean, tom?: string}} opcoes - ver preferencias.opcoesDesenho()
+ *   tom: tom das formas escritas (sem ele, lê-se o {key} do cântico); diz se a
+ *   transposição escreve bemóis ou sustenidos (o tom de destino decide)
  * @returns {string} HTML das secções (quem chama põe-no dentro de um .cantico-letra)
  */
 export function renderizarCantico(dados, semitons = 0, seccoesPermitidas = null, opcoes = {}) {
 	const notacao         = opcoes.notacao || "anglo";
 	const mostrarAcordes  = opcoes.mostrarAcordes ?? true;
+	const tom             = opcoes.tom || dados.meta?.key || "";
+	const alteracao       = tom ? alteracaoDoTom(transporTom(tom, semitons)) : null;
 
 	// Devolve só as secções: quem chama põe-nas dentro do seu próprio .cantico-letra
 	const partes = [];
@@ -407,7 +499,7 @@ export function renderizarCantico(dados, semitons = 0, seccoesPermitidas = null,
 				// Linha vazia — separador de parágrafo
 				html += '<div class="linha-vazia"></div>';
 			} else {
-				html += renderizarLinha(linha, mostrarAcordes, notacao, semitons);
+				html += renderizarLinha(linha, mostrarAcordes, notacao, semitons, alteracao);
 			}
 		}
 
@@ -423,6 +515,5 @@ export function renderizarCantico(dados, semitons = 0, seccoesPermitidas = null,
  */
 export function apresentarTom(tom, semitons = 0, notacao = "anglo") {
 	if (!tom) return "";
-	const transposto = transporAcorde(tom, semitons || 0);
-	return notacao === "latino" ? converterAcorde(transposto, "latino") : transposto;
+	return converterAcorde(transporTom(tom, semitons || 0), notacao);
 }

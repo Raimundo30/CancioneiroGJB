@@ -4,10 +4,10 @@
 import { navigate, sinalPagina } from "./router.js";
 import * as folhas from "./folhas.js";
 import { preferencias } from "./preferencias.js";
-import { renderizarCantico, apresentarTom, escaparHtml } from "./parser.js";
+import { renderizarCantico, tonalidade, descreverTom, escaparHtml } from "./parser.js";
 import { abrirJanela, criarTransposicao, ajustarTamanhoLetra, ajustarTodasAsLetras, dataPorExtenso } from "./ui.js";
 import { Pesquisa } from "./pesquisa.js";
-import { estadoFolha, abrirFolhaNoEstado, carregarCantico, desenharCanticoDaFolha } from "./folha.js";
+import { estadoFolha, abrirFolhaNoEstado, carregarCantico, desenharCanticoDaFolha, transporEntrada } from "./folha.js";
 
 export async function renderEditorFolha(folhaId) {
 	const app = document.getElementById("app");
@@ -124,8 +124,12 @@ async function renderizarEditorFolha() {
 			const cartao = canticoData
 				? desenharCanticoDaFolha(entrada, momento, canticoData, {
 					edicao: true,
-					referencia: 0, // no editor, "Repor" volta ao tom original do cântico
-					aoTranspor: (semitons) => { entrada.tom = semitons; gravarEDesenhar(); },
+					referencia: 0, // no editor, "Repor" volta ao tom e ao capo do cântico
+					capoReferencia: null,
+					aoTranspor: (semitons, capo) => {
+						transporEntrada(entrada, semitons, capo, canticoData.capo);
+						gravarEDesenhar();
+					},
 					aoEditar: () => abrirJanelaEditarEntrada(momento.id, entrada.canticoId),
 					aoRemover: () => {
 						if (!confirm("Remover este cântico da folha?")) return;
@@ -312,25 +316,30 @@ async function abrirJanelaPreview(canticoId, momentoId, janelaAdicionar) {
 	const { meta, dados } = canticoData;
 	const desenho = preferencias.opcoesDesenho();
 	const tomOriginal = dados.meta.key || meta.tom;
+	const capoOriginal = canticoData.capo || 0;
+	const tomCantico = descreverTom(tonalidade({ tom: tomOriginal, capoOriginal }), desenho.notacao);
 	let semitonsPreview = 0;
+	let capoPreview = capoOriginal;
 
 	const conteudo = document.createElement("div");
 	conteudo.innerHTML = `
-		<div id="overlay-preview-meta">${escaparHtml([meta.autor, `Tom: ${apresentarTom(tomOriginal, 0, desenho.notacao)}`].filter(Boolean).join(" · "))}</div>
+		<div id="overlay-preview-meta">${escaparHtml([meta.autor, tomCantico ? `Tom: ${tomCantico}` : ""].filter(Boolean).join(" · "))}</div>
 		<div id="overlay-preview-letra" class="cantico-letra"></div>
 	`;
 	const letra = conteudo.querySelector("#overlay-preview-letra");
 	const desenharLetra = () => {
-		letra.innerHTML = renderizarCantico(dados, semitonsPreview, null, desenho);
+		const t = tonalidade({ tom: tomOriginal, capoOriginal, semitons: semitonsPreview, capo: capoPreview });
+		letra.innerHTML = renderizarCantico(dados, t.desvio, null, { ...desenho, tom: tomOriginal });
 		requestAnimationFrame(() => ajustarTamanhoLetra(letra));
 	};
 
 	// A transposição vai no cabeçalho da janela (o .btn-normal dá o estilo dos botões)
 	let botoesCabecalho = null;
 	if (desenho.mostrarAcordes) {
-		const transp = criarTransposicao({ tom: tomOriginal, semitons: 0, referencia: 0, notacao: desenho.notacao });
+		const transp = criarTransposicao({ tom: tomOriginal, capoOriginal, semitons: 0, capo: null, referencia: 0, notacao: desenho.notacao });
 		transp.addEventListener("transposicao", (e) => {
 			semitonsPreview = e.detail.semitons;
+			capoPreview = e.detail.capo;
 			desenharLetra();
 		});
 		botoesCabecalho = document.createElement("div");
@@ -351,12 +360,14 @@ async function abrirJanelaPreview(canticoId, momentoId, janelaAdicionar) {
 				acao: (janela) => {
 					const momento = estadoFolha.folha.momentos.find(m => m.id === momentoId);
 					if (momento && !momento.canticos.some(c => c.canticoId === canticoId)) {
-						momento.canticos.push({
+						const entrada = {
 							canticoId,
 							seccoes: null,
 							tom: semitonsPreview !== 0 ? semitonsPreview : null,
 							notas: ""
-						});
+						};
+						if (capoPreview !== capoOriginal) entrada.capo = capoPreview;
+						momento.canticos.push(entrada);
 						gravarEDesenhar();
 					}
 					janela.fechar();

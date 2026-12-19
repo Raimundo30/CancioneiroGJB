@@ -1,10 +1,10 @@
 // exportador.js — Exportar uma folha em PDF ou PNG (uma página por cântico)
 
 import { preferencias, visibilidade } from "./preferencias.js";
-import { parseChordPro, renderizarCantico, transporAcorde, escaparHtml } from "./parser.js";
+import { parseChordPro, renderizarCantico, lerCapo, tonalidade, descreverTom, escaparHtml } from "./parser.js";
 import { abrirJanela, urlQRCode } from "./ui.js";
 import { linkPartilha } from "./folhas.js";
-import { estadoFolha, carregarCantico, ocultarAtualFolha } from "./folha.js";
+import { estadoFolha, carregarCantico, ocultarAtualFolha, capoDaEntrada } from "./folha.js";
 
 // ============================================================================
 // 1. CONFIGURAÇÕES E ESTILOS
@@ -94,9 +94,12 @@ const ExportDOM = {
         const dados = canticoData?.dados || parseChordPro(canticoData?.conteudoChordPro || "");
         const meta = canticoData?.meta || {};
         
-        const semitons = Number(entrada.tom || 0);
+        // Como se toca nesta folha: "Tom: Mi (Dó · capo 4)", ou "Tom: Mi" sem capo
+        const notacao = preferencias.obter("notacao");
         const tomOriginal = dados?.meta?.key || meta.tom || "";
-        const tomFinal = tomOriginal ? transporAcorde(tomOriginal, semitons) : "";
+        const capoOriginal = canticoData?.capo ?? lerCapo(dados?.meta?.capo);
+        const t = tonalidade({ tom: tomOriginal, capoOriginal, semitons: Number(entrada.tom || 0), capo: capoDaEntrada(entrada) });
+        const tomFinal = descreverTom(t, notacao);
         const titulo = dados?.meta?.title || meta.titulo || "Sem título";
         const subtitulo = dados?.meta?.subtitle || meta.subtitulo || "";
         const autor = dados?.meta?.author || meta.autor || "";
@@ -132,7 +135,7 @@ const ExportDOM = {
                 </div>
             </div>
             <div class="export-corpo">
-                <div class="cantico-letra">${renderizarCantico(dados, semitons, entrada.seccoes || null, { notacao: preferencias.obter("notacao"), mostrarAcordes: opcoes.incluirAcordes !== false })}</div>
+                <div class="cantico-letra">${renderizarCantico(dados, t.desvio, entrada.seccoes || null, { notacao, tom: tomOriginal, mostrarAcordes: opcoes.incluirAcordes !== false })}</div>
             </div>
             <div class="export-rodape">
                 ${ve("cabecalho") && dataCabecalho ? `${e(dataCabecalho)} · ` : ""}página ${i + 1}/${total}
