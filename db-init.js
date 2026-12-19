@@ -1,4 +1,6 @@
-// Import the functions you need from the SDKs you need
+// db-init.js — Firebase (Firestore e Auth): cânticos, pacote, folhas remotas e sessão de admin.
+// Só fala com a base de dados. Onde cada folha está guardada (dispositivo ou base de dados)
+// decide-o o folhas.js, que é o único ficheiro que usa as funções de folhas daqui.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-app.js";
 import {
 	getFirestore, collection, getDocs, doc, getDoc, updateDoc,
@@ -30,11 +32,6 @@ const auth = getAuth(app);
 // A sessão do admin acaba ao fechar o separador
 const persistenciaPronta = setPersistence(auth, browserSessionPersistence);
 
-// Expor a base de dados para ser usada pelo app.js, cantico.js, folhas.js, etc.
-window.Cancioneiro = window.Cancioneiro || {};
-window.Cancioneiro.db = db;
-window.Cancioneiro.auth = auth;
-
 // --- CONSTANTES ---
 const UID_ADMIN = "L74iAbt0r8gePYFJJ67SGpRigyI3";
 const EMAIL_ADMIN = "admin@cancioneirogjb.com";
@@ -64,7 +61,6 @@ const OPCOES_OCULTAR_FOLHA = ["cabecalho", "momento", "titulo", "autor", "tom", 
 
 const CODIGO_MINIMO = 6;
 const KEY_CODIGOS = "codigos_folhas";
-const KEY_PARTILHADAS = "folhas_partilhadas";
 
 // --- HASHING E CÓDIGOS ---
 const AuthUtils = {
@@ -116,14 +112,6 @@ function esquecerCodigo(id) {
 	const codigos = lerCodigos();
 	delete codigos[id];
 	localStorage.setItem(KEY_CODIGOS, JSON.stringify(codigos));
-}
-
-// --- LISTA LOCAL DE FOLHAS PARTILHADAS ---
-function removerDaListaPartilhadas(id) {
-	try {
-		const lista = JSON.parse(localStorage.getItem(KEY_PARTILHADAS) || "[]");
-		localStorage.setItem(KEY_PARTILHADAS, JSON.stringify(lista.filter(x => x !== id)));
-	} catch { /* ignora */ }
 }
 
 // --- FOLHA "LIMPA" (só os campos aceites pelas regras) ---
@@ -190,7 +178,7 @@ function agendarFimSessaoAdmin() {
 }
 
 onAuthStateChanged(auth, async (user) => {
-	const eraAdmin = window.Cancioneiro.dbApi?.isAdminAuthenticated();
+	const eraAdmin = dbApi.isAdminAuthenticated();
 
 	if (user && user.uid === UID_ADMIN) {
 		try {
@@ -204,7 +192,7 @@ onAuthStateChanged(auth, async (user) => {
 	}
 	agendarFimSessaoAdmin();
 
-	const ehAdmin = window.Cancioneiro.dbApi.isAdminAuthenticated();
+	const ehAdmin = dbApi.isAdminAuthenticated();
 	if (ehAdmin !== eraAdmin) {
 		document.dispatchEvent(new CustomEvent("admin-alterado", { detail: { autenticado: ehAdmin } }));
 	}
@@ -375,7 +363,7 @@ function pacoteNaTransacao(transacao, pacoteSnap, id, dados) {
 
 // --- FUNÇÕES GLOBAIS DE BASE DE DADOS ---
 
-window.Cancioneiro.dbApi = {
+export const dbApi = {
 
 	CODIGO_MINIMO,
 	gerarCodigo: () => AuthUtils.gerarCodigo(),
@@ -509,23 +497,20 @@ window.Cancioneiro.dbApi = {
 	},
 
 	/**
-	 * Carrega as folhas partilhadas cujos IDs estão guardados neste dispositivo.
-	 * Remove da lista local as que já não existem.
+	 * Carrega várias folhas pelo ID. Devolve { folhas, inexistentes } (os IDs que já não existem).
 	 */
-	listarFolhaPartilhada: async function (listaId) {
-		if (!Array.isArray(listaId) || listaId.length === 0) return [];
-
-		const folhas = [];
-		for (const id of listaId) {
+	carregarFolhasPorId: async function (ids) {
+		const folhas = [], inexistentes = [];
+		for (const id of ids || []) {
 			try {
 				const folha = await this.carregarFolha(id);
 				if (folha) folhas.push(folha);
-				else removerDaListaPartilhadas(id);
+				else inexistentes.push(id);
 			} catch (erro) {
 				console.error(`Erro ao carregar a folha ${id}:`, erro);
 			}
 		}
-		return folhas;
+		return { folhas, inexistentes };
 	},
 
 	/**
@@ -721,10 +706,7 @@ window.Cancioneiro.dbApi = {
 					return snap.data();
 				}
 			);
-			if (resultado.sucesso) {
-				esquecerCodigo(folha.id);
-				removerDaListaPartilhadas(folha.id);
-			}
+			if (resultado.sucesso) esquecerCodigo(folha.id);
 			return resultado;
 		} catch (error) {
 			if (error instanceof ErroConflito) return { sucesso: false, conflito: true, erro: error.message };
@@ -769,66 +751,25 @@ window.Cancioneiro.dbApi = {
 		}
 	},
 
-	// ===== Mover folhas entre tipos =====
+	// ===== Mudar o tipo de uma folha remota =====
 
 	/**
-	 * Muda o tipo de uma folha. Nunca apaga a origem antes de o destino estar gravado.
-	 * Devolve { sucesso, folha?, erro? } — `folha` é a folha no novo tipo.
+	 * Partilhada ↔ pública (só admin): muda só o campo tipo.
+	 * A passagem de/para privada é feita no folhas.js (criarFolhaRemota / apagarFolha).
+	 * Devolve { sucesso, folha?, erro? }.
 	 */
-	moverFolha: async function (folha, tipoDestino) {
-		const tipoOrigem = folha.tipo;
-		const tiposValidos = ["privada", "partilhada", "publica"];
-		if (!tiposValidos.includes(tipoOrigem) || !tiposValidos.includes(tipoDestino)) {
-			return { sucesso: false, erro: "Tipo de folha inválido" };
+	mudarTipoRemoto: async function (folha, tipoDestino) {
+		if (!["partilhada", "publica"].includes(tipoDestino)) return { sucesso: false, erro: "Tipo de folha inválido" };
+		if (!this.isAdminAuthenticated()) {
+			return { sucesso: false, erro: "Só o administrador pode mudar entre partilhada e pública." };
 		}
-		if (tipoOrigem === tipoDestino) return { sucesso: true, folha };
-
-		const admin = this.isAdminAuthenticated();
-
 		try {
-			// Privada → remota: cria na base de dados; só depois apaga a cópia local
-			if (tipoOrigem === "privada") {
-				if (tipoDestino === "publica" && !admin) {
-					return { sucesso: false, erro: "Só o administrador pode tornar uma folha pública." };
-				}
-				const codigo = pedirNovoCodigo();
-				if (!codigo) return { sucesso: false, erro: "Operação cancelada." };
-
-				const remota = await this.criarFolhaRemota(tipoDestino, folha, codigo);
-				window.Cancioneiro.folhas.apagar(folha.id);
-				alert(`Folha ${tipoDestino === "publica" ? "pública" : "partilhada"} criada.\nCódigo de edição: ${codigo}\n(Fica também visível no painel de partilha.)`);
-				return { sucesso: true, folha: remota };
-			}
-
-			// Partilhada ↔ pública: só muda o campo tipo (admin)
-			if (tipoDestino !== "privada") {
-				if (!admin) return { sucesso: false, erro: "Só o administrador pode mudar entre partilhada e pública." };
-				const novaData = new Date().toISOString();
-				await updateDoc(doc(db, COL_FOLHAS, folha.id), {
-					tipo: tipoDestino,
-					dataModificacao: novaData
-				});
-				return { sucesso: true, folha: { ...folha, tipo: tipoDestino, dataModificacao: novaData } };
-			}
-
-			// Remota → privada: copia localmente; só depois apaga a remota (vai para bin-folhas)
-			const local = { ...folha, tipo: "privada" };
-			delete local.codigoSalt;
-			delete local.codigoHash;
-			delete local.dataModificacao;
-			window.Cancioneiro.folhas.importar(local);
-
-			const apagada = await this.apagarFolha(folha);
-			if (!apagada.sucesso) {
-				return {
-					sucesso: false,
-					erro: `A cópia privada foi criada, mas a folha remota não foi apagada: ${apagada.erro}`
-				};
-			}
-			return { sucesso: true, folha: window.Cancioneiro.folhas.obter(folha.id) };
-		} catch (error) {
-			console.error(`Erro ao mover folha de ${tipoOrigem} para ${tipoDestino}:`, error);
-			return { sucesso: false, erro: error.message || "Erro desconhecido" };
+			const novaData = new Date().toISOString();
+			await updateDoc(doc(db, COL_FOLHAS, folha.id), { tipo: tipoDestino, dataModificacao: novaData });
+			return { sucesso: true, folha: { ...folha, tipo: tipoDestino, dataModificacao: novaData } };
+		} catch (erro) {
+			console.error("Erro ao mudar o tipo da folha:", erro);
+			return { sucesso: false, erro: erro.message || "Erro desconhecido" };
 		}
 	},
 

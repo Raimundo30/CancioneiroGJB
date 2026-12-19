@@ -1,5 +1,7 @@
 // =============================================================================
 // parser.js — Parser de ChordPro para o Cancioneiro
+// Só lógica: não usa document, window nem preferências (quem chama passa a notação
+// e os acordes). Por isso pode ser testado em Node (ver testes-app/unidades.test.mjs).
 // =============================================================================
 
 // -----------------------------------------------------------------------------
@@ -7,7 +9,7 @@
 // -----------------------------------------------------------------------------
 
 // Mapa de conversão: notação anglo-saxónica → notação latina
-const ACORDES_PARA_LATINO = {
+export const ACORDES_PARA_LATINO = {
 	"C": "Dó", "C#": "Dó#", "Db": "Réb",
 	"D": "Ré", "D#": "Ré#", "Eb": "Mib",
 	"E": "Mi",
@@ -18,7 +20,7 @@ const ACORDES_PARA_LATINO = {
 };
 
 // Mapa inverso: notação latina → anglo-saxónica (gerado automaticamente)
-const ACORDES_PARA_ANGLO = Object.fromEntries(
+export const ACORDES_PARA_ANGLO = Object.fromEntries(
 	Object.entries(ACORDES_PARA_LATINO).map(([anglo, latino]) => [latino, anglo])
 );
 
@@ -33,7 +35,7 @@ const ACORDES_PARA_ANGLO = Object.fromEntries(
  * @param {"latino"|"anglo"} para - Notação de destino
  * @returns {string} O acorde convertido
  */
-function converterAcorde(acorde, para) {
+export function converterAcorde(acorde, para) {
 	// Sem acorde (ex.: cântico sem tom no índice): nada a converter
 	if (typeof acorde !== "string" || acorde === "") return acorde || "";
 	// Se estiver entre parênteses (ex: "(B F G)"), extrai o interior e converte
@@ -89,7 +91,7 @@ function converterAcorde(acorde, para) {
  * @param {string} linha - Uma linha de texto ChordPro
  * @returns {Array<{chord: string|null, text: string}>}
  */
-function parseLinha(linha) {
+export function parseLinha(linha) {
 	const tokens = [];
 	// Expressão regular que encontra [ACORDE] seguido de texto (possivelmente vazio)
 	const regex = /\[([^\]]+)\]([^\[]*)/g;
@@ -133,7 +135,7 @@ function parseLinha(linha) {
  *   sections: Array<{type: string, label: string, lines: Array}>
  * }}
  */
-function parseChordPro(texto) {
+export function parseChordPro(texto) {
 	const resultado = {
 	meta: {},
 	sections: []
@@ -256,7 +258,7 @@ const ESCALA_BEMOIS     = ["C","D♭","D","E♭","E","F","G♭","G","A♭","A","
  * @param {number} semitons - Número de semitons (positivo = sobe, negativo = desce)
  * @returns {string}
  */
-function transporAcorde(acorde, semitons) {
+export function transporAcorde(acorde, semitons) {
 	if (semitons === 0) return acorde;
 
 	// Remove espaços extras
@@ -304,7 +306,7 @@ function transporAcorde(acorde, semitons) {
  * Usar SEMPRE que texto vindo da base de dados, do localStorage ou de ficheiros
  * entra num innerHTML: impede que esse texto corra como código.
  */
-function escaparHtml(valor) {
+export function escaparHtml(valor) {
 	if (valor === null || valor === undefined) return "";
 	return String(valor)
 		.replace(/&/g, "&amp;")
@@ -324,7 +326,7 @@ function escaparHtml(valor) {
  * @param {number} semitons - transposição a aplicar
  * @returns {string} HTML da linha
  */
-function renderizarLinha(tokens, mostrarAcordes, notacao, semitons) {
+export function renderizarLinha(tokens, mostrarAcordes, notacao, semitons) {
 	// Linha de comentário
 	if (tokens.length === 1 && tokens[0].isComment) {
 		return `<div class="linha-comentario">${escaparHtml(tokens[0].text)}</div>`;
@@ -361,65 +363,19 @@ function renderizarLinha(tokens, mostrarAcordes, notacao, semitons) {
 
 
 /**
- * Ajusta o tamanho da letra de um cântico para que a linha mais longa se encaixe na largura do contentor.
- * A função é chamada após renderizar o cântico e também ao redimensionar a janela.
- *
- * @param {HTMLElement} container - O elemento que contém o cântico renderizado
- */
-function ajustarTamanhoLetra(container) {
-	if (!container) return;
-
-	// 1. Define um tamanho base pequeno temporário para medir
-	container.style.setProperty('--font-size-acorde', '10px');
-	container.style.setProperty('--font-size-silaba', '10px');
-	container.style.setProperty('--font-size-label', '8px');
-
-	const containerWidth = container.clientWidth;
-	let maxLinhaWidth = 0;
-
-	// 2. Encontra a largura real da maior linha
-	const linhas = container.querySelectorAll('.linha-letra');
-	linhas.forEach(linha => {
-		linha.style.width = 'max-content';
-		const w = linha.scrollWidth;
-		if (w > maxLinhaWidth) maxLinhaWidth = w;
-		linha.style.width = '';
-	});
-
-	// 3. Aplica a proporção (base 10) ajustada à largura disponível
-	if (maxLinhaWidth > 0) {
-		const ratio = containerWidth / maxLinhaWidth;
-		let novoTamanho = (10 * ratio) - 0.5;
-
-		// Lê a variável CSS ou assume 35px como defeito
-		const maxStr = getComputedStyle(document.documentElement).getPropertyValue('--font-size-max');
-		const maxVal = parseFloat(maxStr) || 35;
-
-		// Limite máximo para não ficar gigante em refrões curtos
-		novoTamanho = Math.min(novoTamanho, maxVal); 
-		// Limite mínimo de segurança
-		novoTamanho = Math.max(novoTamanho, 5); 
-
-		// Só aplica se não estiver vazio
-		container.style.setProperty('--font-size-acorde', novoTamanho + 'px');
-		container.style.setProperty('--font-size-silaba', novoTamanho + 'px');
-		container.style.setProperty('--font-size-label', (novoTamanho * 0.8) + 'px');
-	}
-}
-
-
-/**
  * Renderiza um cântico completo a partir dos dados do parser.
  * Cada secção é um <div> com classe "seccao" e tipo específico (ex: "seccao-verse").
  * As linhas de cada secção são renderizadas com renderizarLinha().
  * 
  * @param {object} dados - Resultado do parseChordPro()
- * @returns {HTMLElement} Elemento HTML com o cântico renderizado
+ * @param {number} semitons - transposição
+ * @param {string[]|null} seccoesPermitidas - etiquetas a mostrar (null = todas)
+ * @param {{notacao?: "anglo"|"latino", mostrarAcordes?: boolean}} opcoes - ver preferencias.opcoesDesenho()
+ * @returns {string} HTML das secções (quem chama põe-no dentro de um .cantico-letra)
  */
-function renderizarCantico(dados, semitons = 0, seccoesPermitidas = null, opcoes = {}) {
-	const notacao         = Cancioneiro.preferencias.obter("notacao");
-	// A exportação pode pedir os acordes mesmo que estejam ocultos no ecrã
-	const mostrarAcordes  = opcoes.mostrarAcordes ?? Cancioneiro.preferencias.obter("mostrarAcordes");
+export function renderizarCantico(dados, semitons = 0, seccoesPermitidas = null, opcoes = {}) {
+	const notacao         = opcoes.notacao || "anglo";
+	const mostrarAcordes  = opcoes.mostrarAcordes ?? true;
 
 	// Devolve só as secções: quem chama põe-nas dentro do seu próprio .cantico-letra
 	const partes = [];
@@ -462,27 +418,11 @@ function renderizarCantico(dados, semitons = 0, seccoesPermitidas = null, opcoes
 }
 
 /**
- * Ajusta o tamanho da letra de todos os cânticos visíveis.
- * Há um único "resize" para toda a app (em vez de um por cântico em cada desenho).
+ * Tom para mostrar: transposto e na notação escolhida.
+ *   apresentarTom("G", 2, "latino") → "Lá"
  */
-function ajustarTodasAsLetras() {
-	document.querySelectorAll(".folha-cantico .cantico-letra, #cantico-letra, #overlay-preview-letra")
-		.forEach(ajustarTamanhoLetra);
+export function apresentarTom(tom, semitons = 0, notacao = "anglo") {
+	if (!tom) return "";
+	const transposto = transporAcorde(tom, semitons || 0);
+	return notacao === "latino" ? converterAcorde(transposto, "latino") : transposto;
 }
-window.addEventListener("resize", ajustarTodasAsLetras);
-
-
-// -----------------------------------------------------------------------------
-// SECÇÃO x: Exportar as funções (para usar noutros ficheiros JS)
-// -----------------------------------------------------------------------------
-
-// Como estamos a usar ficheiros JS simples (sem módulos npm),
-// guardamos tudo num objeto global acessível em qualquer página.
-window.Cancioneiro = window.Cancioneiro || {};
-window.Cancioneiro.parser = {
-	parseChordPro,
-	parseLinha,
-	converterAcorde,
-	ACORDES_PARA_LATINO,
-	ACORDES_PARA_ANGLO
-};

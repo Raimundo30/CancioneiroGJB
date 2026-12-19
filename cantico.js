@@ -1,16 +1,19 @@
-// cantico.js — Lógica da página de visualização de um cântico
+// cantico.js — Página de um cântico
 
-async function renderCantico(canticoIdParam) {
+import { getRoute, navigate, sinalPagina } from "./router.js";
+import { dbApi } from "./db-init.js";
+import { preferencias, visibilidade } from "./preferencias.js";
+import { parseChordPro, renderizarCantico, converterAcorde } from "./parser.js";
+import { abrirPainel, ajustarTamanhoLetra } from "./ui.js";
+import { Pesquisa } from "./pesquisa.js";
+
+export async function renderCantico(canticoIdParam) {
 	const app = document.getElementById("app");
 	if (!app) return;
 
 	const { params } = getRoute();
 	const canticoId = canticoIdParam || params.get("id");
 
-	// O índice (painel lateral) é criado de novo em cada página de cântico
-	document.getElementById("painel-indice")?.remove();
-	document.getElementById("overlay-indice")?.remove();
-	
 	app.innerHTML = `
 		<header class="header-grid">
 			<div class="header-info">
@@ -40,7 +43,7 @@ async function renderCantico(canticoIdParam) {
 				<!-- Componente de transposição -->
 				<transp-comp id="transp-comp" class="transp-comp oculto"></transp-comp>
 			</div>
-			<div id="cantico-letra"> <!-- Preenchido pelo cantico.js --> </div>
+			<div id="cantico-letra" class="cantico-letra"> <!-- Preenchido pelo cantico.js --> </div>
 		</main>
 	`;
 
@@ -48,7 +51,7 @@ async function renderCantico(canticoIdParam) {
 }
 
 async function initCantico(canticoIdParam) {
-	const sinal = window.Cancioneiro.sinalPagina();
+	const sinal = sinalPagina();
 	// Lê o id do cântico da URL (ex: cantico?id=001)
 	const { params } = getRoute();
 	const canticoId = canticoIdParam || params.get("id");
@@ -59,7 +62,7 @@ async function initCantico(canticoIdParam) {
 	}
 
 	// Carrega o índice do Firestore
-	const indice = await window.Cancioneiro.dbApi.carregarIndice();
+	const indice = await dbApi.carregarIndice();
 	if (sinal.aborted) return; // já se mudou de página
 	const meta   = indice.find(c => c.id === canticoId);
 
@@ -69,7 +72,7 @@ async function initCantico(canticoIdParam) {
 	}
 
 	// Carrega os detalhes do cântico do Firestore
-	const docData = await window.Cancioneiro.dbApi.carregarCantico(canticoId);
+	const docData = await dbApi.carregarCantico(canticoId);
 	if (sinal.aborted) return;
 	if (!docData) {
 		document.getElementById("cantico-titulo").textContent = "Erro ao carregar ficheiro.";
@@ -77,7 +80,7 @@ async function initCantico(canticoIdParam) {
 	}
 
 	// Faz parse
-	const dadosCantico = Cancioneiro.parser.parseChordPro(docData.conteudoChordPro);
+	const dadosCantico = parseChordPro(docData.conteudoChordPro);
 	const tomOriginal  = dadosCantico.meta.key || meta.tom;
 
 	aplicarVisibilidadeCantico();
@@ -129,42 +132,26 @@ function atualizaCantico(dadosCantico, canticoId, tomOriginal) {
 	const container = document.getElementById("cantico-letra");
     if (!container) return; // Página já não está ativa / DOM removido
 
-	const mostrarAcordes = Cancioneiro.preferencias.obter("mostrarAcordes");
-	const notacao        = Cancioneiro.preferencias.obter("notacao");
-	const semitons       = Cancioneiro.preferencias.obterTransposicao(canticoId);
+	const desenho  = preferencias.opcoesDesenho();
+	const semitons = preferencias.obterTransposicao(canticoId);
 
-	// Renderiza transposição
-	const tomApresentado = notacao === "latino"
-		? Cancioneiro.parser.converterAcorde(transporAcorde(tomOriginal, semitons), "latino")
-		: transporAcorde(tomOriginal, semitons);
+	// Transposição (o componente mostra o tom e desliga o "Repor" sozinho)
 	const transp = document.getElementById("transp-comp");
 	if (!transp) return;
-	if (mostrarAcordes) {
-		transp.classList.remove("oculto");
-		const transpValor = transp.querySelector(".spn-transp-valor");
-		if (transpValor) {
-			transpValor.textContent = `${tomApresentado}`;
-		}
-	} else {
-		transp.classList.add("oculto");
-	}
-
-	// Renderiza botão de Reset
-	const btnReset = transp?.querySelector(".btn-transp-reset");
-	if (btnReset) btnReset.disabled = semitons === 0;
+	transp.classList.toggle("oculto", !desenho.mostrarAcordes);
+	transp.configurar({ tom: tomOriginal, semitons, referencia: 0, notacao: desenho.notacao });
 
 	// Renderiza cântico
-	container.innerHTML = renderizarCantico(dadosCantico, semitons);
+	container.innerHTML = renderizarCantico(dadosCantico, semitons, null, desenho);
 	
-	// Executa depois de renderizar (o "resize" é um só para toda a app: ver parser.js)
+	// Executa depois de renderizar (o "resize" é um só para toda a app: ver ui.js)
 	requestAnimationFrame(() => ajustarTamanhoLetra(container));
 }
 
 // O que se vê na página do cântico (menu "Mostrar"): uma escolha para todos os cânticos
 function aplicarVisibilidadeCantico() {
-	const ocultar = Cancioneiro.visibilidade.normalizar(
-		Cancioneiro.preferencias.obter("ocultarCantico"), "cantico") || [];
-	Cancioneiro.visibilidade.aplicar(ocultar);
+	const ocultar = visibilidade.normalizar(preferencias.obter("ocultarCantico"), "cantico") || [];
+	visibilidade.aplicar(ocultar);
 	return ocultar;
 }
 
@@ -177,148 +164,64 @@ function registaEventos(canticoId, indice) {
 
 	// Navegação
 	const nav = document.getElementById("nav-comp");
-	requestAnimationFrame(() => {
-		const btnAnterior  = nav?.querySelector("button#btn-anterior");
-		const btnSeguinte  = nav?.querySelector("button#btn-seguinte");
-		const btnIndice    = nav?.querySelector("button#btn-indice");
+	const btnAnterior = nav?.querySelector("#btn-anterior");
+	const btnSeguinte = nav?.querySelector("#btn-seguinte");
+	const btnIndice   = nav?.querySelector("#btn-indice");
 
-		if (!btnAnterior || !btnSeguinte || !btnIndice) return;
+	if (btnAnterior && btnSeguinte && btnIndice) {
+		btnAnterior.title = "Cântico anterior";
+		btnSeguinte.title = "Cântico seguinte";
+		btnIndice.title = "Índice de cânticos";
 
-		// Botão Anterior
 		if (currentIndex <= 0) {
 			btnAnterior.disabled = true;
 		} else {
-			btnAnterior.addEventListener("click", () => {
-			const prevId = indice[currentIndex - 1].id;
-			navigate("/cantico", { id: prevId });
-			});
+			btnAnterior.addEventListener("click", () => navigate("/cantico", { id: indice[currentIndex - 1].id }));
 		}
-		
-		// Botão Seguinte
+
 		if (currentIndex === -1 || currentIndex >= indice.length - 1) {
 			btnSeguinte.disabled = true;
 		} else {
-			btnSeguinte.addEventListener("click", () => {
-				const nextId = indice[currentIndex + 1].id;
-				navigate("/cantico", { id: nextId });
-			});
+			btnSeguinte.addEventListener("click", () => navigate("/cantico", { id: indice[currentIndex + 1].id }));
 		}
 
-		// Botão Índice
-		btnIndice.addEventListener("click", () => {
-			let painelIndice = document.getElementById("painel-indice");
-			let overlayIndice = document.getElementById("overlay-indice");
-			
-			// Criar o painel caso ele ainda não exista na página
-			if (!painelIndice) {
-				overlayIndice = document.createElement("div");
-				overlayIndice.id = "overlay-indice";
-				overlayIndice.className = "overlay";
-				overlayIndice.style = `
-					display: none; 
-					position: fixed; 
-					inset: 0; 
-					background: rgba(0,0,0,0.5); /* Se preferires invisível, mete transparent */
-					z-index: 150;
-				`;
-				document.body.appendChild(overlayIndice);
+		btnIndice.addEventListener("click", () => abrirIndice(canticoId, indice));
+	}
 
-				painelIndice = document.createElement("div");
-				painelIndice.id = "painel-indice";
-				painelIndice.className = "painel-fechado";
-
-				// Criar o conteúdo e listar os cânticos 
-				painelIndice.innerHTML = `
-					<div id="painel-indice-interior" style="display: flex; flex-direction: column; height: 100%; padding: 1.5rem;">
-						
-						<!-- CABEÇALHO (sempre fixo no topo) -->
-						<div id="painel-indice-cabecalho" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-shrink: 0;">
-							<h2 style="margin: 0;">Índice</h2>
-							<button id="btn-fechar-indice" style="background: none; border: none; font-size: 1.2rem; cursor: pointer; color: var(--cor-contorno);">✕</button>
-						</div>
-
-						<div id="painel-indice-pesquisa" style="flex-grow: 1; display: flex; flex-direction: column; overflow: hidden;"></div>
-					</div>
-				`;
-
-				document.body.appendChild(painelIndice);
-				
-				// Inicializar pesquisa
-				const pesquisaIndice = new Cancioneiro.Pesquisa(
-					"painel-indice-pesquisa", 
-					indice, 
-					(cantico) => {
-						navigate("/cantico", { id: cantico.id });
-					}
-				);
-
-				// Fechar painel
-				function fecharPainel() {
-					painelIndice.classList.remove("painel-aberto");
-					painelIndice.classList.add("painel-fechado");
-					overlayIndice.style.display = "none";
-				}
-
-				document.getElementById("btn-fechar-indice").addEventListener("click", fecharPainel);
-
-				overlayIndice.addEventListener("click", (e) => {
-					if (e.target === overlayIndice) fecharPainel();
-				});
-			}
-
-			// Ao clicar no botão índice, abrimos o painel
-			overlayIndice.style.display = "block";
-			painelIndice.classList.remove("painel-fechado");
-			painelIndice.classList.add("painel-aberto");
-
-			const itemAtual = document.getElementById("pesquisa-item-" + canticoId);
-			if (itemAtual) {
-				itemAtual.classList.add("cantico-atual");
-				itemAtual.scrollIntoView({ behavior: 'instant', block: 'center' });
-			}
-		});
-	});
-
-	// Transposição
-	const transpComp = document.getElementById("transp-comp");
-	requestAnimationFrame(() => {
-		const btnTranspMais = transpComp?.querySelector(".btn-transp-mais");
-		const btnTranspMenos = transpComp?.querySelector(".btn-transp-menos");
-		const btnTranspReset = transpComp?.querySelector(".btn-transp-reset");
-
-		if (!btnTranspMais || !btnTranspMenos || !btnTranspReset) return;
-	
-		btnTranspMais.addEventListener("click", () => {
-			Cancioneiro.preferencias.alterarTransposicao(canticoId, + 1);
-		});
-		btnTranspMenos.addEventListener("click", () => {
-			Cancioneiro.preferencias.alterarTransposicao(canticoId, - 1);
-		});
-		btnTranspReset.addEventListener("click", () => {
-			Cancioneiro.preferencias.resetarTransposicao(canticoId);
-		});
+	// Transposição: o componente diz o valor novo; a preferência guarda-o e avisa a página
+	document.getElementById("transp-comp")?.addEventListener("transposicao", (e) => {
+		preferencias.definirTransposicao(canticoId, e.detail.semitons);
 	});
 
 	// Editar cântico
-	const btnEditar = document.getElementById("btn-editar-cantico");
-	if (btnEditar) {
-		btnEditar.addEventListener("click", async () => {
-            const auth = await window.Cancioneiro.dbApi.isAdminAuthenticated();
-			if (auth) {
-				navigate("/editor-cantico", { id: canticoId });
-			} else {
-                alert("Autenticação necessária para editar cânticos.");
-			}
-		});
+	document.getElementById("btn-editar-cantico")?.addEventListener("click", () => {
+		if (dbApi.isAdminAuthenticated()) {
+			navigate("/editor-cantico", { id: canticoId });
+		} else {
+			alert("Autenticação necessária para editar cânticos.");
+		}
+	});
+}
+
+// Índice: painel lateral com a pesquisa; o cântico atual fica marcado
+function abrirIndice(canticoId, indice) {
+	const contentor = document.createElement("div");
+	contentor.className = "ui-pesquisa";
+	abrirPainel({ titulo: "Índice", id: "painel-indice", conteudo: contentor });
+	new Pesquisa(contentor, indice, (cantico) => navigate("/cantico", { id: cantico.id }));
+
+	const itemAtual = contentor.querySelector(`[data-cantico-id="${CSS.escape(canticoId)}"]`);
+	if (itemAtual) {
+		itemAtual.classList.add("cantico-atual");
+		itemAtual.scrollIntoView({ behavior: "instant", block: "center" });
 	}
 }
 
 function preencheHeader(dadosCantico, meta, tomOriginal) {
 	const canticoMeta = document.getElementById("cantico-meta");
 	if (!canticoMeta) return;
-	const notacao     = Cancioneiro.preferencias.obter("notacao");
-	const ocultar     = Cancioneiro.visibilidade.normalizar(
-		Cancioneiro.preferencias.obter("ocultarCantico"), "cantico") || [];
+	const notacao     = preferencias.obter("notacao");
+	const ocultar     = visibilidade.normalizar(preferencias.obter("ocultarCantico"), "cantico") || [];
 
 	// Preenche o cabeçalho
 	const tituloEl = document.getElementById("cantico-titulo");

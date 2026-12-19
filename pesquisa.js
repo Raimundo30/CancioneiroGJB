@@ -1,6 +1,10 @@
-window.Cancioneiro = window.Cancioneiro || {};
+// pesquisa.js — Componente de pesquisa de cânticos (página inicial, índice, adicionar cântico)
 
-window.Cancioneiro.Pesquisa = class Pesquisa {
+import { sinalPagina } from "./router.js";
+import { preferencias } from "./preferencias.js";
+import { apresentarTom, escaparHtml } from "./parser.js";
+
+export class Pesquisa {
 	constructor(container, indice, aoSelecionar, opcoes = {}) {
 		this.container = typeof container === 'string' ? document.getElementById(container) : container;
 		this.indice = indice;
@@ -89,7 +93,7 @@ window.Cancioneiro.Pesquisa = class Pesquisa {
 			if (this.dropdown && !this.dropdown.contains(e.target) && e.target !== this.btnMais) {
 				this.dropdown.classList.add('oculto');
 			}
-		}, { signal: window.Cancioneiro.sinalPagina?.() });
+		}, { signal: sinalPagina() });
 	}
 
 	renderizarLista() {
@@ -134,18 +138,14 @@ window.Cancioneiro.Pesquisa = class Pesquisa {
 			return;
 		}
 
-		const notacao = (Cancioneiro.preferencias && Cancioneiro.preferencias.obter) 
-			? Cancioneiro.preferencias.obter("notacao") 
-			: "anglo";
+		const notacao = preferencias.obter("notacao");
 
 		filtrados.forEach(cantico => {
-			const tomApresentado = notacao === "latino" && Cancioneiro.parser
-				? Cancioneiro.parser.converterAcorde(cantico.tom, "latino")
-				: cantico.tom;
+			const tomApresentado = apresentarTom(cantico.tom, 0, notacao);
 
 			const li = document.createElement("li");
 			li.className = "pesquisa-item";
-			li.id = "pesquisa-item-" + cantico.id;
+			li.dataset.canticoId = cantico.id;
 			// Ordena uma cópia: não mexe na ordem das categorias do índice
 			const categorias = [...(cantico.categorias || [])].sort();
 			
@@ -163,4 +163,4 @@ window.Cancioneiro.Pesquisa = class Pesquisa {
 			this.lista.appendChild(li);
 		});
 	}
-};
+}

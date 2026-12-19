@@ -154,43 +154,152 @@ h3 {
 }
 
 
-/* || PAINEL DE DEFINIÇÕES */
+/* || PAINÉIS E JANELAS (ui.js: criarCaixa / abrirPainel / abrirJanela) */
+/* Todos com a mesma estrutura: fundo escuro, caixa, cabeçalho com título e ✕, corpo com scroll, rodapé opcional. */
 
-/* --- Painel de definições --- */
-#painel-definicoes {
+.ui-fundo {
 	position: fixed;
-	top: 0;
-	right: 0;
-	height: 100%;
-	width: 280px;
+	inset: 0;
+	background: var(--cor-sombra-overlay);
+	z-index: 500;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 1rem;
+}
+
+.ui-fundo[hidden] {
+	display: none;
+}
+
+.ui-caixa {
 	background: var(--cor-fundo);
+	color: var(--cor-texto);
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	outline: none;
+}
+
+/* Janela ao centro */
+.ui-janela {
+	width: 100%;
+	max-width: 480px;
+	max-height: 90vh;
+	border: 1px solid var(--cor-contorno);
+	border-radius: 6px;
+	box-shadow: 0 4px 16px var(--cor-sombra-overlay);
+}
+
+.ui-janela.ui-larga {
+	max-width: 600px;
+}
+
+/* Painel à direita (Definições, Índice) */
+.ui-fundo.ui-fundo-lateral {
+	justify-content: flex-end;
+	align-items: stretch;
+	padding: 0;
+}
+
+.ui-lateral {
+	width: 280px;
+	max-width: 90vw;
+	height: 100%;
 	box-shadow: -2px 0 8px var(--cor-sombra-overlay);
-	z-index: 200;
-	transition: transform 0.3s ease;
-	overflow-y: auto; 
+	animation: ui-entrar-lateral 0.25s ease;
 }
 
-.painel-fechado { transform: translateX(100%); }
-.painel-aberto  { transform: translateX(0); }
-
-#painel-interior {
-	padding: 1.5rem;
+@keyframes ui-entrar-lateral {
+	from { transform: translateX(100%); }
+	to   { transform: translateX(0); }
 }
 
-#painel-cabecalho {
+.ui-cabecalho {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
-	margin-bottom: 2rem;
+	gap: 1rem;
+	padding: 1.2rem 1.5rem;
+	border-bottom: 1px solid var(--cor-contorno);
+	flex-shrink: 0;
 }
 
-#btn-fechar-painel {
+.ui-titulo {
+	font-size: 1.1rem;
+	margin: 0;
+}
+
+.ui-lateral .ui-titulo {
+	font-size: var(--font-size-h2);
+}
+
+.ui-cabecalho-acoes {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+.ui-fechar {
 	background: none;
 	border: none;
 	font-size: var(--font-size-btn);
 	cursor: pointer;
 	color: var(--cor-contorno);
+	padding: 0.25rem 0.4rem;
+	border-radius: 4px;
 }
+
+.ui-fechar:hover {
+	background: var(--cor-hover);
+}
+
+.ui-corpo {
+	padding: 1.2rem 1.5rem;
+	overflow-y: auto;
+	flex: 1;
+	min-height: 0;
+}
+
+.ui-rodape {
+	display: flex;
+	justify-content: flex-end;
+	gap: 0.5rem;
+	padding: 1rem 1.5rem;
+	border-top: 1px solid var(--cor-contorno);
+	flex-shrink: 0;
+}
+
+/* Pesquisa dentro de uma caixa (Índice, Adicionar cântico): só a lista faz scroll */
+.ui-corpo.ui-corpo-pesquisa {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.ui-pesquisa {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+}
+
+.ui-pesquisa .pesquisa-wrapper {
+	height: 100%;
+	overflow: hidden;
+}
+
+.ui-pesquisa .pesquisa-input,
+.ui-pesquisa .pesquisa-filtros {
+	flex-shrink: 0;
+}
+
+.ui-pesquisa .pesquisa-lista {
+	overflow-y: auto;
+	flex: 1;
+}
+
+/* || PAINEL DE DEFINIÇÕES (conteúdo) */
 
 .definicao-grupo {
 	margin-bottom: 1.5rem;
@@ -228,19 +337,6 @@ h3 {
 	background: var( --cor-fundo-btn-ativo);
 	color: var(--cor-texto-btn-ativo);
 	border-color: var(--cor-contorno-btn-ativo);
-}
-
-/* --- Overlay --- */
-#overlay-definicoes {
-	display: none;
-	position: fixed;
-	inset: 0;
-	background: var(--cor-sombra-overlay);
-	z-index: 150;
-}
-
-.overlay-visivel {
-	display: block !important;
 }
 
 /* --- Separador de secção no painel --- */
@@ -568,19 +664,6 @@ button.btn-transparente:disabled,
 }
 
 
-/* || PAINEL DE ÍNDICE */
-#painel-indice {
-	position: fixed;
-	top: 0;
-	right: 0;
-	height: 100%;
-	width: 280px;
-	background: var(--cor-fundo);
-	box-shadow: -2px 0 8px var(--cor-sombra-overlay);
-	z-index: 200;
-	transition: transform 0.3s ease;
-}
-
 /* --- cântico --- */
 
 #cantico-conteudo {
@@ -828,49 +911,7 @@ button.btn-transparente:disabled,
 	font-style: italic;
 }
 
-/* ||| OVERLAY DE EDIÇÃO DE ENTRADA ||| */
-
-#modal-editar-entrada {
-	position: fixed;
-	inset: 0;
-	background: var(--cor-sombra-overlay);
-	z-index: 300;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	padding: 1rem;
-}
-
-#modal-interior {
-	background: var(--cor-fundo);
-	border: 1px solid var(--cor-contorno);
-	border-radius: 6px;
-	padding: 1.5rem;
-	width: 100%;
-	max-width: 420px;
-	max-height: 90vh;
-	overflow-y: auto;
-}
-
-#modal-cabecalho {
-	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	margin-bottom: 1.5rem;
-}
-
-#modal-cabecalho h3 {
-	font-size: var(--font-size-h3);
-}
-
-#btn-fechar-modal {
-	background: none;
-	border: none;
-	font-size: var(--font-size-btn);
-	cursor: pointer;
-	color: var(--cor-contorno);
-}
-
+/* ||| JANELA DE EDIÇÃO DE ENTRADA ||| */
 .modal-seccao-item {
 	display: flex;
 	align-items: center;
@@ -884,79 +925,7 @@ button.btn-transparente:disabled,
 	width: auto;
 }
 
-/* ||| OVERLAY DE ADICIONAR CÂNTICO ||| */
-#overlay-adicionar-cantico {
-	position: fixed;
-	inset: 0;
-	background: var(--cor-sombra-overlay);
-	z-index: 300;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	padding: 1rem;
-}
-
-#overlay-interior {
-	background: var(--cor-fundo);
-	border: 1px solid var(--cor-contorno);
-	border-radius: 6px;
-	width: 100%;
-	max-width: 480px;
-	max-height: 85vh;
-	display: flex;
-	flex-direction: column;
-	overflow: hidden;
-}
-
-#overlay-cabecalho {
-	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	padding: 1.2rem 1.5rem;
-	border-bottom: 1px solid var(--cor-contorno);
-}
-
-#overlay-cabecalho h3 {
-	font-size: 1.1rem;
-}
-
-#btn-fechar-overlay {
-	background: none;
-	border: none;
-	font-size: 1.1rem;
-	cursor: pointer;
-	color: var(--cor-contorno);
-}
-
-#overlay-pesquisa-container {
-	display: flex;
-	flex-direction: column;
-	overflow: hidden;
-	padding: 1rem 1.5rem;
-	flex: 1;
-}
-
-/* Wrapper da pesquisa */
-#overlay-pesquisa-container .pesquisa-wrapper {
-	display: flex;
-	flex-direction: column;
-	height: 100%;
-	overflow: hidden;
-}
-
-/* Input e filtros não scrollam */
-#overlay-pesquisa-container .pesquisa-input,
-#overlay-pesquisa-container .pesquisa-filtros {
-	flex-shrink: 0;
-}
-
-/* Apenas a lista faz scroll */
-#overlay-pesquisa-container .pesquisa-lista {
-	list-style: none;
-	overflow-y: auto !important;
-	flex: 1;
-}
-
+/* ||| ADICIONAR CÂNTICO (restos de uma versão antiga) ||| */
 #overlay-pesquisa {
 	margin: 1rem 1.5rem 0.75rem;
 	padding: 0.6rem 1rem;
@@ -1044,50 +1013,7 @@ button.btn-transparente:disabled,
 	font-size: var(--font-size-p-meta);
 }
 
-/* ||| OVERLAY DE PREVIEW DO CÂNTICO ||| */
-#overlay-preview-cantico {
-	position: fixed;
-	inset: 0;
-	background: var(--cor-sombra-overlay);
-	z-index: 400;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	padding: 1rem;
-}
-
-#overlay-preview-interior {
-	background: var(--cor-fundo);
-	border: 1px solid var(--cor-contorno);
-	border-radius: 6px;
-	width: 100%;
-	max-width: 600px;
-	max-height: 90vh;
-	display: flex;
-	flex-direction: column;
-	overflow: hidden;
-}
-
-#overlay-preview-cabecalho {
-	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	padding: 1rem 1.5rem;
-	border-bottom: 1px solid var(--cor-contorno);
-	gap: 1rem;
-}
-
-#overlay-preview-conteudo {
-	padding: 1.5rem;
-	overflow-y: auto;
-	flex: 1;
-}
-
-#overlay-preview-titulo {
-	font-size: var(--font-size-p-titulo);
-	margin-bottom: 0.3rem;
-}
-
+/* ||| PRÉ-VISUALIZAÇÃO DO CÂNTICO ||| */
 #overlay-preview-meta {
 	font-size: var(--font-size-p-meta);
 	color: var(--cor-texto-secundario);
@@ -1644,83 +1570,7 @@ input:checked + .slider:before {
 
 
 /*##################*/
-/* Overlay para overlays genéricos */
-.overlay {
-	position: fixed;
-	top: 0;
-	left: 0;
-	width: 100%;
-	height: 100%;
-	background: rgba(0, 0, 0, 0.5);
-	display: none;
-	z-index: 999;
-}
-
-	.overlay.overlay-visivel {
-		display: block;
-	}
-
-/* Painel genérico */
-.painel {
-	position: fixed;
-	top: 50%;
-	left: 50%;
-	transform: translate(-50%, -50%);
-	background: white;
-	border-radius: 8px;
-	box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-	max-width: 500px;
-	width: 90%;
-	max-height: 90vh;
-	overflow-y: auto;
-	z-index: 1000;
-	display: none;
-}
-
-	.painel.painel-aberto {
-		display: block;
-	}
-
-	.painel.painel-fechado {
-		display: none;
-	}
-
-.painel-conteudo {
-	padding: 20px;
-}
-
-.painel-cabecalho {
-	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	margin-bottom: 20px;
-	border-bottom: 1px solid #eee;
-	padding-bottom: 10px;
-}
-
-	.painel-cabecalho h2 {
-		margin: 0;
-		font-size: 18px;
-	}
-
-.btn-fechar {
-	background: none;
-	border: none;
-	font-size: 20px;
-	cursor: pointer;
-	padding: 0;
-	width: 30px;
-	height: 30px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-}
-
-	.btn-fechar:hover {
-		background: #f0f0f0;
-		border-radius: 4px;
-	}
-
+/* Conteúdo das janelas de partilha e exportação */
 .painel-corpo {
 	display: flex;
 	flex-direction: column;

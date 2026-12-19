@@ -23,19 +23,7 @@
 	<body>
 		<div id="app"></div>
 
-		<script type="module" src="db-init.js"></script>
-		<script src="preferencias.js" defer></script>
-		<script src="pesquisa.js" defer></script>
-		<script src="painel.js" defer></script>
-		<script src="parser.js" defer></script>
-		<script src="folhas.js" defer></script>
-		<script src="folha.js" defer></script>
-		<script src="cantico.js" defer></script>
-		<script src="editor-folha.js" defer></script>
-		<script src="editor-cantico.js" defer></script>
-		<script src="exportador.js" defer></script>
-		<script src="app.js" defer></script>
-		<script src="router.js" defer></script>
-		<script src="componentes.js" defer></script>
+		<!-- Um só script: o router importa as páginas, e cada ficheiro importa o que usa -->
+		<script type="module" src="router.js"></script>
 	</body>
 </html>

@@ -1,8 +1,14 @@
+import { navigate, sinalPagina, protegerSaida } from "./router.js";
+import { dbApi } from "./db-init.js";
+import { preferencias } from "./preferencias.js";
+import * as parser from "./parser.js";
+import { escaparHtml, renderizarCantico } from "./parser.js";
+
 /* ------------------------------------------------------------------------------
  * Editor de cânticos
  * ----------------------------------------------------------------------------- */
 
-async function renderEditorCantico(canticoId) {
+export async function renderEditorCantico(canticoId) {
 	const app = document.getElementById("app");
 	if (!app) return;
 
@@ -136,10 +142,10 @@ async function initEditorCantico(canticoId) {
 	document.getElementById("btn-guardar")?.addEventListener("click", pedirGuardar);
 	document.getElementById("btn-guardar-topo")?.addEventListener("click", pedirGuardar);
 
-	const sinal = window.Cancioneiro.sinalPagina();
+	const sinal = sinalPagina();
 	let indice;
 	try {
-		indice = await window.Cancioneiro.dbApi.carregarIndice();
+		indice = await dbApi.carregarIndice();
 		if (sinal.aborted) return; // já se mudou de página
 	} catch (erro) {
 		console.error("Erro ao carregar o índice:", erro);
@@ -162,13 +168,13 @@ async function initEditorCantico(canticoId) {
 
 	// Estado de referência para saber se há alterações por gravar
 	estadoGravado = estadoAtualEditor();
-	window.Cancioneiro.protegerSaida(haAlteracoesNoEditor);
+	protegerSaida(haAlteracoesNoEditor);
 
 	document.addEventListener("preferencia-alterada", (e) => {
 		if (e.detail?.chave === "notacao") {
 			const inputTom = document.getElementById("edit-tom");
 			if (inputTom && inputTom.value.trim()) {
-				inputTom.value = window.Cancioneiro.parser.converterAcorde(inputTom.value.trim(), e.detail.valor);
+				inputTom.value = parser.converterAcorde(inputTom.value.trim(), e.detail.valor);
 				inputTom.placeholder = e.detail.valor === "latino" ? "Ex: Dó, Lám, Fá#m (Obrigatório)" : "Ex: C, Am, F#m (Obrigatório)";
 			}
 			
@@ -252,9 +258,9 @@ async function pedirGuardar() {
 
 	if (!validarCantico()) return;
 
-	if (!window.Cancioneiro.dbApi.isAdminAuthenticated()) {
+	if (!dbApi.isAdminAuthenticated()) {
 		alert("A sessão de administrador terminou. Entre outra vez para gravar (as alterações continuam no editor).");
-		const login = await window.Cancioneiro.dbApi.authAdmin();
+		const login = await dbApi.authAdmin();
 		if (!login?.sucesso) {
 			if (login?.erro) alert(login.erro);
 			return;
@@ -437,7 +443,7 @@ async function carregarDadosCantico(canticoId, indiceGlobal) {
 
 	let docData = null;
 	try {
-		docData = await window.Cancioneiro.dbApi.carregarCantico(canticoId, { daColecao: true }); // edita a versão gravada, não a cópia do pacote
+		docData = await dbApi.carregarCantico(canticoId, { daColecao: true }); // edita a versão gravada, não a cópia do pacote
 	} catch (erro) {
 		console.error("Erro ao carregar o cântico:", erro);
 		mostrarErroEditor("Não foi possível carregar o cântico. Verifique a ligação e tente outra vez.");
@@ -448,7 +454,7 @@ async function carregarDadosCantico(canticoId, indiceGlobal) {
 		return false;
 	}
 
-	const dadosParsed = window.Cancioneiro.parser.parseChordPro(docData.conteudoChordPro);
+	const dadosParsed = parser.parseChordPro(docData.conteudoChordPro);
 	
 	canticoCache.id = canticoId;
 	canticoCache.meta = { ...dadosParsed.meta };
@@ -511,10 +517,10 @@ function preencherFormularioMeta() {
 	document.getElementById("edit-subtitulo").value = canticoCache.meta.subtitle || "";
 	document.getElementById("edit-autor").value = canticoCache.meta.author || "";
 	
-	const notacao = window.Cancioneiro.preferencias.obter("notacao");
+	const notacao = preferencias.obter("notacao");
 	let tom = canticoCache.meta.key || "";
 	if (tom && notacao === "latino") {
-		tom = window.Cancioneiro.parser.converterAcorde(tom, "latino");
+		tom = parser.converterAcorde(tom, "latino");
 	}
 	
 	const inputTom = document.getElementById("edit-tom");
@@ -704,7 +710,7 @@ function inicializarNavAcordes() {
 		} else if (e.target.id !== "btn-indice" && !dropdown.contains(e.target)) {
 			dropdown.classList.add("oculto");
 		}
-	}, { signal: window.Cancioneiro.sinalPagina() });
+	}, { signal: sinalPagina() });
 }
 
 function renderizarBlocoAcordes() {
@@ -712,7 +718,7 @@ function renderizarBlocoAcordes() {
 	const contagem = document.getElementById("acordes-bloco-contador");
 	const area = document.getElementById("editor-acordes-conteudo");
 	
-	const notacao = window.Cancioneiro.preferencias.obter("notacao");
+	const notacao = preferencias.obter("notacao");
 
 	if (!headerTitulo || !area) return;
 
@@ -756,7 +762,7 @@ function renderizarBlocoAcordes() {
 			html += `<div class="linha-instrumental" data-li="${li}">`;
 			(linha.acordes || []).forEach((ac, idx) => {
 				const dChord = ac.acorde
-					? window.Cancioneiro.parser.converterAcorde(ac.acorde, notacao)
+					? parser.converterAcorde(ac.acorde, notacao)
 					: '\u00A0';
 				html += `<span class="token token-acorde-edit" data-li="${li}" data-pos="${idx}" data-chord="${escaparHtml(ac.acorde)}" data-char=""><span class="acorde" draggable="true">${escaparHtml(dChord)}</span></span>`;
 			});
@@ -820,7 +826,7 @@ function renderizarBlocoAcordes() {
 		// Converte a notação apenas para a vista (mantém "chord" original no data-chord)
 		let dChord = '\u00A0';
 		if (chord) {
-			dChord = window.Cancioneiro.parser.converterAcorde(chord, notacao);
+			dChord = parser.converterAcorde(chord, notacao);
 		}
 
 		const cl = chord ? '' : 'acorde-vazio';
@@ -1025,8 +1031,8 @@ function ligarEventosAcordes(area) {
 		tokenInfo.classList.add("editando");
 
 		// Converte para a notação visual ao abrir o input
-		const notacaoAtual = window.Cancioneiro.preferencias.obter("notacao");
-		const editChord = currentChord ? window.Cancioneiro.parser.converterAcorde(currentChord, notacaoAtual) : '';
+		const notacaoAtual = preferencias.obter("notacao");
+		const editChord = currentChord ? parser.converterAcorde(currentChord, notacaoAtual) : '';
 
 		const modal = document.createElement("div");
 		modal.className = "modal-inserir-acorde";
@@ -1046,7 +1052,7 @@ function ligarEventosAcordes(area) {
 			
 			// Converte de volta para a notação purista (Anglo) para garantir compatibilidade estrutural
 			const rawVal = input.value.trim();
-			const acordeParaGuardar = rawVal ? window.Cancioneiro.parser.converterAcorde(rawVal, "anglo") : null;
+			const acordeParaGuardar = rawVal ? parser.converterAcorde(rawVal, "anglo") : null;
 
 			setAcordeEmCache(li, pos, acordeParaGuardar);
 			
@@ -1094,10 +1100,10 @@ function gerarChordPro() {
 	m.author = document.getElementById("edit-autor").value.trim();
 	m.capo = document.getElementById("edit-capo").value.trim();
 	
-	const notacao = window.Cancioneiro.preferencias.obter("notacao");
+	const notacao = preferencias.obter("notacao");
 	let tomInput = document.getElementById("edit-tom").value.trim();
 	if (tomInput && notacao === "latino") {
-		tomInput = window.Cancioneiro.parser.converterAcorde(tomInput, "anglo");
+		tomInput = parser.converterAcorde(tomInput, "anglo");
 	}
 	m.key = tomInput;
 
@@ -1139,7 +1145,7 @@ function gerarChordPro() {
 
 function renderizarPreview() {
 	const rawChordPro = gerarChordPro();
-	const dados = window.Cancioneiro.parser.parseChordPro(rawChordPro);
+	const dados = parser.parseChordPro(rawChordPro);
 	
 	// Preenche Cabeçalho do Preview
 	document.getElementById("preview-titulo").textContent = dados.meta.title || "(Sem título)";
@@ -1147,13 +1153,13 @@ function renderizarPreview() {
 	
 	let detalhes = [];
 	if (dados.meta.author) detalhes.push(dados.meta.author);
-	if (dados.meta.key) detalhes.push(`Tom: ${window.Cancioneiro.parser.converterAcorde(dados.meta.key, window.Cancioneiro.preferencias.obter("notacao"))}`);
+	if (dados.meta.key) detalhes.push(`Tom: ${parser.converterAcorde(dados.meta.key, preferencias.obter("notacao"))}`);
 	if (canticoCache.meta.categorias && canticoCache.meta.categorias.length > 0) detalhes.push(canticoCache.meta.categorias.join(" · "));
 	document.getElementById("preview-detalhes").textContent = detalhes.join(" · ");
 
 	// Preenche Letra/Acordes
 	const container = document.getElementById("preview-conteudo");
-	container.innerHTML = renderizarCantico(dados, 0); // Reutiliza a sua função nativa de renderizar a vista de leitura
+	container.innerHTML = renderizarCantico(dados, 0, null, preferencias.opcoesDesenho()); // Reutiliza a sua função nativa de renderizar a vista de leitura
 }
 
 // -----------------------------------------------------------------------
@@ -1190,7 +1196,7 @@ async function guardarCantico() {
 		// Se é um cântico existente, atualiza; se não, cria um novo
 		if (canticoCache.id) {
 			// Atualiza cântico existente numa só escrita (as categorias vão sempre, mesmo vazias)
-			await window.Cancioneiro.dbApi.atualizarCantico(canticoCache.id, {
+			await dbApi.atualizarCantico(canticoCache.id, {
 				...canticoData,
 				categorias: [...(canticoCache.meta.categorias || [])]
 			});
@@ -1208,7 +1214,7 @@ async function guardarCantico() {
 			}
 		} else {
             // Cria um novo cântico
-			const newId = await window.Cancioneiro.dbApi.criarCantico({
+			const newId = await dbApi.criarCantico({
 				...canticoData,
 				categorias: canticoCache.meta.categorias || [],
 				dataCriacao: new Date().toISOString()

@@ -1,8 +1,6 @@
-// preferencias.js — Gestão de preferências globais do utilizador
+// preferencias.js — Preferências deste dispositivo e menu "Mostrar"
 
-window.Cancioneiro = window.Cancioneiro || {};
-
-window.Cancioneiro.preferencias = (function () {
+export const preferencias = (function () {
 
 	const DEFEITOS = {
 		notacao: "anglo",
@@ -75,6 +73,19 @@ window.Cancioneiro.preferencias = (function () {
 		}));
 	}
 
+	// Define a transposição (o componente <transp-comp> dá o valor final, não o passo)
+	function definirTransposicao(canticoId, semitons) {
+		const valor = (Number(semitons) || 0) % 12;
+		if (valor === 0) {
+			resetarTransposicao(canticoId);
+			return;
+		}
+		localStorage.setItem(`transp_${canticoId}`, String(valor));
+		document.dispatchEvent(new CustomEvent("transposicao-alterada", {
+			detail: { canticoId, semitons: valor }
+		}));
+	}
+
 	function resetarTransposicao(canticoId) {
 		localStorage.removeItem(`transp_${canticoId}`);
 		document.dispatchEvent(new CustomEvent("transposicao-alterada", {
@@ -82,11 +93,18 @@ window.Cancioneiro.preferencias = (function () {
 		}));
 	}
 
+	// Notação e acordes, como o parser os pede para desenhar um cântico
+	function opcoesDesenho() {
+		return { notacao: obter("notacao"), mostrarAcordes: obter("mostrarAcordes") };
+	}
+
 	return {
 		obter,
 		definir,
+		opcoesDesenho,
 		obterTransposicao,
 		alterarTransposicao,
+		definirTransposicao,
 		resetarTransposicao
 	};
 
@@ -96,7 +114,7 @@ window.Cancioneiro.preferencias = (function () {
 // Menu "Mostrar": o que se vê ou esconde na folha e no cântico (além da letra e acordes)
 // Esconder é só visual: a página põe classes "ocultar-<opção>" no #app e o style.css esconde.
 // -----------------------------------------------------------------------------
-window.Cancioneiro.visibilidade = (function () {
+export const visibilidade = (function () {
 
 	const OPCOES = {
 		folha: [

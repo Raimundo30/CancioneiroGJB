@@ -1,3 +1,11 @@
+// exportador.js — Exportar uma folha em PDF ou PNG (uma página por cântico)
+
+import { preferencias, visibilidade } from "./preferencias.js";
+import { parseChordPro, renderizarCantico, transporAcorde, escaparHtml } from "./parser.js";
+import { abrirJanela, urlQRCode } from "./ui.js";
+import { linkPartilha } from "./folhas.js";
+import { estadoFolha, carregarCantico, ocultarAtualFolha } from "./folha.js";
+
 // ============================================================================
 // 1. CONFIGURAÇÕES E ESTILOS
 // ============================================================================
@@ -56,10 +64,7 @@ const ExportQR = {
     obterBase64: async (folhaId) => {
         if (!folhaId) return null;
         
-        const base = `${window.location.origin}${window.location.pathname}`.replace(/\/$/, "");
-        const url = `${base}/#/folha?id=${encodeURIComponent(String(folhaId))}`;
-
-        const qrcodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(url)}`;
+        const qrcodeUrl = urlQRCode(linkPartilha(folhaId), 150);
         
         try {
             const resposta = await fetch(qrcodeUrl);
@@ -86,7 +91,7 @@ const ExportDOM = {
         const ocultar = new Set(opcoes.ocultar || []);
         const ve = (chave) => !ocultar.has(chave);
         const e = escaparHtml;
-        const dados = canticoData?.dados || window.Cancioneiro?.parser?.parseChordPro(canticoData?.conteudoChordPro || "");
+        const dados = canticoData?.dados || parseChordPro(canticoData?.conteudoChordPro || "");
         const meta = canticoData?.meta || {};
         
         const semitons = Number(entrada.tom || 0);
@@ -127,7 +132,7 @@ const ExportDOM = {
                 </div>
             </div>
             <div class="export-corpo">
-                <div class="cantico-letra">${renderizarCantico(dados, semitons, entrada.seccoes || null, { mostrarAcordes: opcoes.incluirAcordes !== false })}</div>
+                <div class="cantico-letra">${renderizarCantico(dados, semitons, entrada.seccoes || null, { notacao: preferencias.obter("notacao"), mostrarAcordes: opcoes.incluirAcordes !== false })}</div>
             </div>
             <div class="export-rodape">
                 ${ve("cabecalho") && dataCabecalho ? `${e(dataCabecalho)} · ` : ""}página ${i + 1}/${total}
@@ -258,7 +263,7 @@ const ExportService = {
     },
 
     gerar: async (formato, opcoes) => {
-        const { folha } = obterEstadoFolha();
+        const { folha } = estadoFolha;
         const itens = (await Promise.all(
             folha.momentos.flatMap(m => m.canticos.map(async c => ({ momento: m, entrada: c, canticoData: await carregarCantico(c.canticoId) })))
         )).filter(i => i.canticoData);
@@ -326,50 +331,31 @@ const ExportService = {
 // ============================================================================
 const ExportUI = {
     // As mesmas opções do menu "Mostrar" da folha (menos o botão "Abrir cântico"), mais os acordes
-    opcoesIncluir: () => window.Cancioneiro.visibilidade.OPCOES.folha.filter(([chave]) => chave !== "abrir"),
+    opcoesIncluir: () => visibilidade.OPCOES.folha.filter(([chave]) => chave !== "abrir"),
 
-    obterOpcoes: () => ({
-        formato: document.getElementById("painel-exportacao")?.dataset.formato || "pdf",
+    formato: "pdf",
+
+    obterOpcoes: (corpo) => ({
+        formato: ExportUI.formato,
         ocultar: ExportUI.opcoesIncluir()
             .map(([chave]) => chave)
-            .filter(chave => document.getElementById(`exp-${chave}`)?.checked === false),
-        incluirAcordes: document.getElementById("exp-acordes")?.checked !== false
+            .filter(chave => corpo.querySelector(`#exp-${chave}`)?.checked === false),
+        incluirAcordes: corpo.querySelector("#exp-acordes")?.checked !== false
     }),
 
-    fechar: () => {
-        document.getElementById("overlay-exportacao")?.classList.remove("overlay-visivel");
-        document.getElementById("painel-exportacao")?.classList.replace("painel-aberto", "painel-fechado");
-    },
-
     abrir: () => {
-        // Criar ou obter elementos sem tentar reatribuir o 'dataset' diretamente
-        let overlay = document.getElementById("overlay-exportacao") || Object.assign(document.createElement("div"), { id: "overlay-exportacao", className: "overlay" });
-        let painel = document.getElementById("painel-exportacao") || Object.assign(document.createElement("div"), { id: "painel-exportacao", className: "painel" });
-        
-        // Atribuir o dataset da forma correta
-        painel.dataset.formato = painel.dataset.formato || "pdf";
-        
-        if (!overlay.parentNode) document.body.appendChild(overlay);
-        if (!painel.parentNode) document.body.appendChild(painel);
-
-        overlay.className = "overlay overlay-visivel";
-        painel.className = "painel painel-aberto";
-        
-        overlay.onclick = (e) => e.target === overlay && ExportUI.fechar();
-
-        const formato = painel.dataset.formato;
+        const formato = ExportUI.formato;
         // Começa igual ao que se está a ver na folha; mudar aqui não muda o ecrã
-        const ocultasNoEcra = typeof ocultarAtualFolha === "function" ? ocultarAtualFolha() : [];
+        const ocultasNoEcra = ocultarAtualFolha();
         const opcoesIncluir = [
             ...ExportUI.opcoesIncluir().map(([chave, rotulo]) => [`exp-${chave}`, rotulo, !ocultasNoEcra.includes(chave)]),
-            ["exp-acordes", "Acordes", window.Cancioneiro.preferencias.obter("mostrarAcordes")]
+            ["exp-acordes", "Acordes", preferencias.obter("mostrarAcordes")]
         ];
-        painel.innerHTML = `
-            <div class="painel-conteudo">
-                <div class="painel-cabecalho">
-                    <h2>Exportar Folha</h2>
-                    <button id="btn-fechar-exportacao" class="btn-fechar">✕</button>
-                </div>
+
+        const janela = abrirJanela({
+            titulo: "Exportar folha",
+            id: "janela-exportacao",
+            conteudo: `
                 <div class="painel-corpo">
                     <div class="definicao-grupo">
                         <label>Formato</label>
@@ -386,37 +372,35 @@ const ExportUI = {
                         </div>
                     </div>
                     <div id="export-status" class="export-status"></div>
-                    <button id="btn-exportar-confirmar" class="btn-primario">Exportar</button>
                 </div>
-            </div>
-        `;
-
-        // Eventos
-        document.getElementById("btn-fechar-exportacao").onclick = ExportUI.fechar;
-        document.querySelectorAll(".btn-formato-export").forEach(btn => btn.onclick = () => {
-            painel.dataset.formato = btn.dataset.formato;
-            document.querySelectorAll(".btn-formato-export").forEach(b => b.classList.remove("ativo"));
-            btn.classList.add("ativo");
+            `,
+            botoes: [{
+                texto: "Exportar", classe: "btn-primario", id: "btn-exportar-confirmar",
+                acao: async (janela, botao) => {
+                    const status = janela.corpo.querySelector("#export-status");
+                    try {
+                        botao.disabled = true;
+                        status.textContent = "A preparar exportação...";
+                        const opcoes = ExportUI.obterOpcoes(janela.corpo);
+                        await ExportService.gerar(opcoes.formato, opcoes);
+                        status.textContent = "Exportação concluída.";
+                        janela.fechar();
+                    } catch (e) {
+                        console.error("Erro na exportação:", e);
+                        status.textContent = "Erro na exportação.";
+                        alert("Não foi possível exportar a folha.");
+                    } finally {
+                        botao.disabled = false;
+                    }
+                }
+            }]
         });
 
-        document.getElementById("btn-exportar-confirmar").onclick = async function() {
-            const status = document.getElementById("export-status");
-            try {
-                this.disabled = true;
-                if (status) status.textContent = "A preparar exportação...";
-                await ExportService.gerar(ExportUI.obterOpcoes().formato, ExportUI.obterOpcoes());
-                if (status) status.textContent = "Exportação concluída.";
-                ExportUI.fechar();
-            } catch (e) {
-                console.error("Erro na exportação:", e);
-                if (status) status.textContent = "Erro na exportação.";
-                alert("Não foi possível exportar a folha.");
-            } finally {
-                this.disabled = false;
-            }
-        };
+        janela.corpo.querySelectorAll(".btn-formato-export").forEach(btn => btn.addEventListener("click", () => {
+            ExportUI.formato = btn.dataset.formato;
+            janela.corpo.querySelectorAll(".btn-formato-export").forEach(b => b.classList.toggle("ativo", b === btn));
+        }));
     }
 };
 
-// Como usar (mantendo a API original que as outras partes do seu código possam estar a chamar):
-function abrirOverlayExportacao() { ExportUI.abrir(); }
+export function abrirOverlayExportacao() { ExportUI.abrir(); }
