@@ -249,6 +249,28 @@ function configurarPainelDefinicoes() {
 			}
 		});
 	}
+
+	const btnReconstruirPacote = document.getElementById("btn-reconstruir-pacote");
+	if (btnReconstruirPacote && !btnReconstruirPacote.dataset.bindado) {
+		btnReconstruirPacote.dataset.bindado = "true";
+		btnReconstruirPacote.addEventListener("click", async () => {
+			if (!window.Cancioneiro.dbApi.isAdminAuthenticated()) {
+				alert("Apenas administradores podem reconstruir o pacote de cânticos");
+				return;
+			}
+			const textoOriginal = btnReconstruirPacote.textContent;
+			btnReconstruirPacote.disabled = true;
+			btnReconstruirPacote.textContent = "A reconstruir…";
+			const resultado = await window.Cancioneiro.dbApi.verificarPacote(true);
+			btnReconstruirPacote.disabled = false;
+			btnReconstruirPacote.textContent = textoOriginal;
+			if (resultado.sucesso) {
+				alert(`Pacote reconstruído com ${resultado.total} cânticos.`);
+			} else {
+				alert("Erro ao reconstruir o pacote: " + resultado.erro);
+			}
+		});
+	}
 }
 
 // -----------------------------------------------------------------------------

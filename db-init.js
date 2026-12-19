@@ -2,7 +2,8 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-app.js";
 import {
 	getFirestore, collection, getDocs, doc, getDoc, updateDoc,
-	addDoc, setDoc, runTransaction, serverTimestamp, writeBatch, query, where
+	setDoc, runTransaction, serverTimestamp, writeBatch, query, where,
+	deleteField, FieldPath
 } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-firestore.js";
 import {
 	getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
@@ -43,6 +44,15 @@ const COL_FOLHAS = "folhas";
 const COL_SEGREDOS = "folhas-segredos";
 const COL_PROVAS = "folhas-provas";
 const COL_BIN_FOLHAS = "bin-folhas";
+
+// Pacote: um só documento com todos os cânticos (1 leitura por visita em vez de ~125 por página).
+// A coleção "canticos" continua a ser a fonte principal; o pacote é uma cópia, atualizada
+// no mesmo lote sempre que o admin grava ou apaga um cântico.
+const COL_CANTICOS = "canticos";
+const DOC_PACOTE = ["pacotes", "canticos"];
+const KEY_PACOTE_LOCAL = "pacote_canticos";       // cópia local (localStorage)
+const KEY_PACOTE_VERIFICADO = "pacote_verificado"; // sessão de admin em que já se verificou
+const ESPERA_PACOTE_MS = 1500; // se a rede demorar mais do que isto, usa-se a cópia local
 
 // Únicos campos aceites pelas regras num documento de folha
 const CAMPOS_FOLHA = ["id", "tipo", "titulo", "data", "notas", "momentos",
@@ -198,7 +208,170 @@ onAuthStateChanged(auth, async (user) => {
 	if (ehAdmin !== eraAdmin) {
 		document.dispatchEvent(new CustomEvent("admin-alterado", { detail: { autenticado: ehAdmin } }));
 	}
+	if (ehAdmin) verificarPacoteNaSessaoDeAdmin();
 });
+
+// --- PACOTE DE CÂNTICOS ---
+// O pacote tem a forma { versao: "<ISO>", canticos: { <id>: <dados do documento> } }.
+
+let _pacote = null; // Promise<{ versao, canticos } | null> desta sessão (null = não há pacote)
+
+function lerPacoteLocal() {
+	try {
+		const p = JSON.parse(localStorage.getItem(KEY_PACOTE_LOCAL) || "null");
+		return p && typeof p.canticos === "object" ? p : null;
+	} catch {
+		return null;
+	}
+}
+
+function guardarPacoteLocal(pacote) {
+	try {
+		localStorage.setItem(KEY_PACOTE_LOCAL, JSON.stringify(pacote));
+	} catch {
+		// Sem espaço: a cópia local é só uma ajuda, a app funciona sem ela
+	}
+}
+
+async function lerPacoteDoServidor() {
+	const snap = await getDoc(doc(db, ...DOC_PACOTE));
+	if (!snap.exists()) return null;
+	const pacote = snap.data();
+	if (!pacote || typeof pacote.canticos !== "object") return null;
+	guardarPacoteLocal(pacote);
+	return pacote;
+}
+
+/**
+ * O pacote desta sessão. Lê-se uma vez; se a rede demorar, usa-se logo a cópia local e a
+ * versão do servidor fica para as páginas seguintes. Devolve null se não houver pacote
+ * (antes da primeira verificação do admin): aí lê-se a coleção, como antes.
+ */
+function obterPacote() {
+	if (_pacote) return _pacote;
+
+	const doServidor = lerPacoteDoServidor();
+	const local = lerPacoteLocal();
+
+	if (!local) {
+		_pacote = doServidor.catch(erro => {
+			console.warn("Não foi possível ler o pacote de cânticos:", erro);
+			return null;
+		});
+		return _pacote;
+	}
+
+	// Há cópia local: espera pouco pelo servidor; quando ele responder, passa a valer a versão nova
+	const comEspera = new Promise(resolve => {
+		const temporizador = setTimeout(() => resolve(local), ESPERA_PACOTE_MS);
+		doServidor.then(pacote => {
+			clearTimeout(temporizador);
+			if (pacote) _pacote = Promise.resolve(pacote);
+			resolve(pacote || local);
+		}, () => {
+			clearTimeout(temporizador);
+			resolve(local);
+		});
+	});
+	_pacote = comEspera;
+	return _pacote;
+}
+
+// Depois de uma gravação do admin: põe a alteração na cópia local e na memória da sessão,
+// para as páginas seguintes não mostrarem a versão anterior.
+function atualizarCopiasDoPacote(id, dados) {
+	const aplicar = pacote => {
+		if (!pacote) return;
+		if (dados === null) delete pacote.canticos[id];
+		else pacote.canticos[id] = JSON.parse(JSON.stringify(dados));
+	};
+	const local = lerPacoteLocal();
+	if (local) {
+		aplicar(local);
+		guardarPacoteLocal(local);
+	}
+	if (_pacote) _pacote = _pacote.then(pacote => { aplicar(pacote); return pacote; });
+}
+
+// Linha do índice (a lista de cânticos) a partir dos dados de um cântico
+function entradaIndice(id, data) {
+	return {
+		id,
+		titulo: data.titulo,
+		subtitulo: data.subtitulo,
+		autor: data.autor,
+		tom: data.tom,
+		categorias: data.categorias || []
+	};
+}
+
+// Mesma ordem que a coleção devolve (por ID), para a navegação ‹ › não mudar
+function porId(a, b) {
+	return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+async function lerColecaoCanticos() {
+	const snap = await getDocs(collection(db, COL_CANTICOS));
+	const canticos = {};
+	snap.forEach(d => { canticos[d.id] = d.data(); });
+	return canticos;
+}
+
+// JSON com as chaves ordenadas, para comparar o pacote com a coleção
+function jsonEstavel(valor) {
+	if (Array.isArray(valor)) return `[${valor.map(jsonEstavel).join(",")}]`;
+	if (valor && typeof valor === "object") {
+		return `{${Object.keys(valor).sort().map(k => `${JSON.stringify(k)}:${jsonEstavel(valor[k])}`).join(",")}}`;
+	}
+	return JSON.stringify(valor ?? null);
+}
+
+/**
+ * Só admin. Compara o pacote com a coleção e reconstrói-o se faltar ou estiver diferente.
+ * forcar = true reconstrói sempre (botão "Reconstruir pacote").
+ * Devolve { sucesso, reconstruido, total, erro? }.
+ */
+async function verificarPacote(forcar = false) {
+	try {
+		const canticos = await lerColecaoCanticos();
+		const snap = await getDoc(doc(db, ...DOC_PACOTE));
+		const atual = snap.exists() ? snap.data() : null;
+		const igual = !forcar && atual && jsonEstavel(atual.canticos || {}) === jsonEstavel(canticos);
+		const total = Object.keys(canticos).length;
+		if (igual) return { sucesso: true, reconstruido: false, total };
+
+		const pacote = { versao: new Date().toISOString(), canticos };
+		await setDoc(doc(db, ...DOC_PACOTE), pacote);
+		guardarPacoteLocal(pacote);
+		_pacote = Promise.resolve(pacote);
+		return { sucesso: true, reconstruido: true, total, criado: !atual };
+	} catch (erro) {
+		console.error("Erro ao verificar o pacote de cânticos:", erro);
+		return { sucesso: false, erro: erro.message || "erro desconhecido" };
+	}
+}
+
+// Uma vez por sessão de admin: se o pacote faltar ou estiver diferente da coleção, corrige-o
+async function verificarPacoteNaSessaoDeAdmin() {
+	const marca = String(adminLoginEm);
+	if (sessionStorage.getItem(KEY_PACOTE_VERIFICADO) === marca) return;
+	const resultado = await verificarPacote();
+	if (!resultado.sucesso) return;
+	sessionStorage.setItem(KEY_PACOTE_VERIFICADO, marca);
+	if (resultado.reconstruido) {
+		console.info(`[pacote] ${resultado.criado ? "Criado" : "Atualizado"} com ${resultado.total} cânticos.`);
+		alert(`Pacote de cânticos ${resultado.criado ? "criado" : "atualizado"} (${resultado.total} cânticos).`);
+	}
+}
+
+// Dentro de uma transação: atualiza (ou retira, com dados = null) um cântico no pacote,
+// se o pacote existir. Se ainda não existir, a verificação do admin cria-o.
+function pacoteNaTransacao(transacao, pacoteSnap, id, dados) {
+	if (!pacoteSnap.exists()) return;
+	transacao.update(pacoteSnap.ref,
+		new FieldPath("canticos", id), dados === null ? deleteField() : dados,
+		"versao", new Date().toISOString());
+}
 
 // --- FUNÇÕES GLOBAIS DE BASE DE DADOS ---
 
@@ -212,45 +385,60 @@ window.Cancioneiro.dbApi = {
 
 	// ===== Funções para cânticos =====
 
+	/**
+	 * Lista de cânticos (só metadados). Vem do pacote (1 leitura por visita); se ainda não
+	 * houver pacote, lê a coleção, como antes.
+	 */
 	carregarIndice: async function () {
-		const querySnapshot = await getDocs(collection(db, "canticos"));
-		const indice = [];
-		querySnapshot.forEach((docSnap) => {
-			const data = docSnap.data();
-			indice.push({
-				id: docSnap.id,
-				titulo: data.titulo,
-				subtitulo: data.subtitulo,
-				autor: data.autor,
-				tom: data.tom,
-				categorias: data.categorias || []
-			});
-		});
-		return indice;
-	},
-
-	carregarCantico: async function(id) {
-		const docRef = doc(db, "canticos", id);
-		const docSnap = await getDoc(docRef);
-		if (docSnap.exists()) {
-			return docSnap.data();
+		const pacote = await obterPacote();
+		if (pacote) {
+			return Object.entries(pacote.canticos)
+				.map(([id, data]) => entradaIndice(id, data))
+				.sort(porId);
 		}
-		return null;
+		const canticos = await lerColecaoCanticos();
+		return Object.entries(canticos).map(([id, data]) => entradaIndice(id, data)).sort(porId);
 	},
 
+	/**
+	 * Dados completos de um cântico. Vem do pacote; opcoes.daColecao = true lê sempre o
+	 * documento da coleção (o editor de cânticos usa-o, para editar a versão gravada).
+	 */
+	carregarCantico: async function (id, opcoes = {}) {
+		if (!id) return null;
+		if (!opcoes.daColecao) {
+			const pacote = await obterPacote();
+			const data = pacote?.canticos[id];
+			if (data) return JSON.parse(JSON.stringify(data)); // cópia: quem a recebe pode alterá-la
+		}
+		const docSnap = await getDoc(doc(db, COL_CANTICOS, id));
+		return docSnap.exists() ? docSnap.data() : null;
+	},
+
+	// Só admin. Cria o cântico na coleção e no pacote, na mesma transação.
 	criarCantico: async function (canticoData) {
 		// FALTA gerar ID unico com base no titulo, subtitulo e outros canticos existentes para evitar duplicados
-		const docRef = await addDoc(collection(db, "canticos"), canticoData);
+		const docRef = doc(collection(db, COL_CANTICOS));
+		const pacoteRef = doc(db, ...DOC_PACOTE);
+		await runTransaction(db, async (transacao) => {
+			const pacoteSnap = await transacao.get(pacoteRef);
+			transacao.set(docRef, canticoData);
+			pacoteNaTransacao(transacao, pacoteSnap, docRef.id, canticoData);
+		});
+		atualizarCopiasDoPacote(docRef.id, canticoData);
 		return docRef.id;
 	},
 
+	// Só admin. Move o cântico para a reciclagem e retira-o do pacote, na mesma transação.
 	apagarCantico: async function (id) {
 		try {
-			const docRef = doc(db, "canticos", id);
+			const docRef = doc(db, COL_CANTICOS, id);
 			const binRef = doc(db, "bin-canticos", id); // Mantém o MESMO ID na reciclagem
+			const pacoteRef = doc(db, ...DOC_PACOTE);
 
 			await runTransaction(db, async (transaction) => {
 				const docSnap = await transaction.get(docRef);
+				const pacoteSnap = await transaction.get(pacoteRef);
 
 				if (!docSnap.exists()) {
 					throw new Error("O cântico não existe.");
@@ -258,16 +446,18 @@ window.Cancioneiro.dbApi = {
 
 				const canticoData = docSnap.data();
 
-				// 1. Movel para a reciclagem preservando o ID e adicionando a data de eliminação
+				// 1. Move para a reciclagem preservando o ID e adicionando a data de eliminação
 				transaction.set(binRef, {
 					...canticoData,
 					deletedAt: serverTimestamp()
 				});
 
-				// 2. Elimina da coleção original na mesma operação atómica
+				// 2. Elimina da coleção original e do pacote na mesma operação atómica
 				transaction.delete(docRef);
+				pacoteNaTransacao(transaction, pacoteSnap, id, null);
 			});
 
+			atualizarCopiasDoPacote(id, null);
 			return {sucesso: true};
 		} catch (error) {
 			console.error("Erro ao mover cântico para a reciclagem:", error);
@@ -275,11 +465,25 @@ window.Cancioneiro.dbApi = {
 		}
 	},
 
+	// Só admin. Atualiza o cântico na coleção e no pacote, na mesma transação.
 	atualizarCantico: async function (id, canticoData) {
-		const docRef = doc(db, "canticos", id);
-		await updateDoc(docRef, canticoData);
+		const docRef = doc(db, COL_CANTICOS, id);
+		const pacoteRef = doc(db, ...DOC_PACOTE);
+		let completo = null;
+		await runTransaction(db, async (transacao) => {
+			const docSnap = await transacao.get(docRef);
+			const pacoteSnap = await transacao.get(pacoteRef);
+			if (!docSnap.exists()) throw new Error("O cântico não existe.");
+			completo = { ...docSnap.data(), ...canticoData };
+			transacao.update(docRef, canticoData);
+			pacoteNaTransacao(transacao, pacoteSnap, id, completo);
+		});
+		atualizarCopiasDoPacote(id, completo);
 		return true;
 	},
+
+	// Só admin. Compara o pacote com a coleção e corrige-o (forcar = true reconstrói sempre).
+	verificarPacote: (forcar = false) => verificarPacote(forcar),
 
 	// ===== Funções para folhas (partilhadas e públicas, coleção única "folhas") =====
 

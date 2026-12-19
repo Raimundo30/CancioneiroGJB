@@ -437,7 +437,7 @@ async function carregarDadosCantico(canticoId, indiceGlobal) {
 
 	let docData = null;
 	try {
-		docData = await window.Cancioneiro.dbApi.carregarCantico(canticoId);
+		docData = await window.Cancioneiro.dbApi.carregarCantico(canticoId, { daColecao: true }); // edita a versão gravada, não a cópia do pacote
 	} catch (erro) {
 		console.error("Erro ao carregar o cântico:", erro);
 		mostrarErroEditor("Não foi possível carregar o cântico. Verifique a ligação e tente outra vez.");
