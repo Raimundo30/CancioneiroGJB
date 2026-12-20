@@ -997,3 +997,93 @@ export function dataPorExtenso(data, mes = "long") {
 export function urlQRCode(texto, tamanho = 200) {
 	return `https://api.qrserver.com/v1/create-qr-code/?size=${tamanho}x${tamanho}&data=${encodeURIComponent(texto)}`;
 }
+
+// =============================================================================
+// 9. DIAGNÓSTICO TEMPORÁRIO (zoom no tablet, 2026-12-20): sai quando o erro estiver resolvido
+// Liga-se com "&diagnostico" no endereço (ex.: #/folha?id=…&diagnostico) e fica ligado até fechar o separador.
+// Mostra no canto: ecrã, página, zoom, ecrã inteiro, browser e os últimos toques. Não muda nada na app.
+// =============================================================================
+
+function iniciarDiagnostico() {
+	if (typeof window === "undefined" || window.__diagnostico) return;
+	window.__diagnostico = true;
+
+	const quadro = document.createElement("pre");
+	quadro.id = "diagnostico";
+	quadro.style.cssText = "position:fixed;top:4px;left:4px;z-index:99999;margin:0;padding:6px 8px;max-width:calc(100vw - 8px);" +
+		"background:rgba(0,0,0,.82);color:#7fff7f;font:11px/1.35 monospace;white-space:pre-wrap;pointer-events:none;border-radius:6px";
+	document.body.appendChild(quadro);
+
+	const toques = [];		// últimos gestos
+	let gesto = null;		// gesto em curso
+	const descrever = (alvo) => {
+		if (!(alvo instanceof Element)) return "?";
+		const c = String(alvo.className || "").split(" ").filter(Boolean)[0];
+		return alvo.tagName.toLowerCase() + (alvo.id ? "#" + alvo.id : "") + (c ? "." + c : "");
+	};
+	const r = (n) => Math.round(n * 100) / 100;
+
+	window.addEventListener("touchstart", (e) => {
+		if (!gesto) gesto = { max: 0, alvos: new Set(), moves: 0, cancelaveis: 0, travados: 0, zoomInicio: r(window.visualViewport?.scale ?? 1) };
+		gesto.max = Math.max(gesto.max, e.touches.length);
+		[...e.touches].forEach(t => gesto.alvos.add(descrever(t.target)));
+	}, { capture: true, passive: true });
+
+	// Sem "capture": a janela é a última a ouvir, por isso já se sabe se a app travou o zoom
+	window.addEventListener("touchmove", (e) => {
+		if (!gesto) return;
+		gesto.moves++;
+		if (e.cancelable) gesto.cancelaveis++;
+		if (e.defaultPrevented) gesto.travados++;
+	}, { passive: true });
+
+	const acabar = (e) => {
+		if (!gesto || e.touches.length) return;
+		const g = gesto;
+		gesto = null;
+		setTimeout(() => {
+			toques.unshift(`${g.max} dedo(s) · ${g.moves} mov · cancel ${g.cancelaveis} · travados ${g.travados} · zoom ${g.zoomInicio}→${r(window.visualViewport?.scale ?? 1)}\n   em ${[...g.alvos].join(", ")}`);
+			toques.length = Math.min(toques.length, 4);
+			atualizar();
+		}, 20);
+	};
+	window.addEventListener("touchend", acabar, { capture: true, passive: true });
+	window.addEventListener("touchcancel", acabar, { capture: true, passive: true });
+
+	function atualizar() {
+		const vv = window.visualViewport;
+		const html = document.documentElement;
+		const balao = document.querySelector(".balao-fechado")?.getBoundingClientRect();
+		const ua = navigator.userAgent.match(/(Firefox|SamsungBrowser|Edg|Chrome|Safari)\/[\d.]+/g)?.join(" ") || navigator.userAgent.slice(0, 60);
+		const android = navigator.userAgent.match(/Android [\d.]+/)?.[0] || (/Mobile/.test(navigator.userAgent) ? "móvel" : "sem Android");
+		quadro.textContent = [
+			`DIAGNÓSTICO · ${ua} · ${android}`,
+			`ecrã ${screen.width}×${screen.height} · dpr ${r(devicePixelRatio)} · ecrã inteiro: ${document.fullscreenElement ? "sim" : "não"}`,
+			`janela ${innerWidth}×${innerHeight} · página ${html.clientWidth} (larga ${html.scrollWidth})`,
+			vv ? `visível ${r(vv.width)}×${r(vv.height)} · zoom ${r(vv.scale)} · desvio ${r(vv.offsetLeft)},${r(vv.offsetTop)}` : "visualViewport: não há",
+			`viewport: ${document.querySelector('meta[name="viewport"]')?.content || "—"}`,
+			`touch-action html: ${getComputedStyle(html).touchAction} · leitura: ${html.classList.contains("pagina-leitura") ? "sim" : "não"}`,
+			balao ? `balão: esq ${Math.round(balao.left)} dir ${Math.round(balao.right)} baixo ${Math.round(balao.bottom)}` : "balão: —",
+			"últimos gestos:",
+			...(toques.length ? toques : ["   (nenhum)"])
+		].join("\n");
+	}
+
+	atualizar();
+	setInterval(atualizar, 500);
+	window.visualViewport?.addEventListener("resize", atualizar);
+	window.visualViewport?.addEventListener("scroll", atualizar);
+	document.addEventListener("fullscreenchange", atualizar);
+}
+
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+	const verDiagnostico = () => {
+		try {
+			if (/[?&]diagnostico\b/.test(location.hash)) sessionStorage.setItem("diagnostico", "1");
+			if (sessionStorage.getItem("diagnostico") === "1") iniciarDiagnostico();
+		} catch { /* sem sessionStorage: ignora */ }
+	};
+	if (document.body) verDiagnostico();
+	else document.addEventListener("DOMContentLoaded", verDiagnostico);
+	window.addEventListener("hashchange", verDiagnostico);
+}
