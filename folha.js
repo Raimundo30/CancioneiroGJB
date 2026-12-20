@@ -9,7 +9,7 @@ import { preferencias, visibilidade } from "./preferencias.js";
 import { parseChordPro, renderizarCantico, lerCapo, tonalidade, descreverTom, converterAcorde, escaparHtml } from "./parser.js";
 import {
 	abrirJanela, criarTransposicao, ajustarTamanhoLetra, dataPorExtenso, urlQRCode, mostrarEstado,
-	criarBalao, ligarGestos, ligarZoomLetra, animarEntrada, abrirCamada, definirMenuPagina,
+	criarBalao, ligarGestos, ligarZoomLetra, animarEntrada, abrirCamada, definirMenuPagina, definirTamanhoProprio,
 	avisar, confirmar, notificar, copiarTexto, partilharLink
 } from "./ui.js";
 import { abrirOverlayExportacao } from "./exportador.js";
@@ -25,6 +25,7 @@ export const estadoFolha = {
 	momentoAtivo: 0,
 	ocultarLocal: null,	// menu "Mostrar": escolha deste dispositivo para a folha aberta (null = predefinição da folha)
 	ultimo: null,		// "momentoId|canticoId" do cântico onde se estava (ao reabrir, volta-se a ele)
+	tamanhos: {},		// "momentoId|canticoId" → tamanho da letra escolhido para esse cântico (px), neste dispositivo
 	tonsDaFolha: {},	// tons definidos no editor da folha (para o "Repor" da transposição)
 	caposDaFolha: {}	// capos definidos no editor da folha (null = o capo do cântico)
 };
@@ -317,7 +318,20 @@ function montarLeitura(sinal) {
 	});
 
 	ligarGestos(corpo, (d) => ir(leitura.atual + d), sinal);
-	ligarZoomLetra(conteudo, sinal);
+	// Zoom de dois dedos em toda a área do cântico (fora da barra, da navegação e do balão)
+	ligarZoomLetra(document, sinal);
+
+	// Tamanho da letra por cântico (ensaiado uma vez, já certo na missa); sem ele, usa-se o geral
+	definirTamanhoProprio({
+		obter: () => estadoFolha.tamanhos[chaveEntrada(leitura.paginas[leitura.atual])] ?? null,
+		definir: (px) => {
+			const chave = chaveEntrada(leitura.paginas[leitura.atual]);
+			if (!chave) return;
+			if (px === null) delete estadoFolha.tamanhos[chave];
+			else estadoFolha.tamanhos[chave] = px;
+			guardarPrefsLocais(estadoFolha.folha);
+		}
+	});
 
 	definirMenuPagina({
 		atalhos: [
@@ -401,12 +415,21 @@ export function guardarPrefsLocais(folha) {
 	// O cântico onde se estava (ao reabrir a folha, volta-se a ele)
 	if (estadoFolha.ultimo) prefs.ultimo = estadoFolha.ultimo;
 
+	// O tamanho da letra de cada cântico (só os que foram ajustados)
+	if (Object.keys(estadoFolha.tamanhos).length) prefs.tamanhos = { ...estadoFolha.tamanhos };
+
 	folhas.gravarPreferencias(folha.id, prefs);
 }
 
 function aplicarPrefsLocais(folha, prefs) {
 	estadoFolha.ocultarLocal = visibilidade.normalizar(prefs.ocultar, "folha");
 	estadoFolha.ultimo = typeof prefs.ultimo === "string" ? prefs.ultimo : null;
+	estadoFolha.tamanhos = {};
+	if (prefs.tamanhos && typeof prefs.tamanhos === "object") {
+		for (const [chave, px] of Object.entries(prefs.tamanhos)) {
+			if (Number.isFinite(px) && px > 0) estadoFolha.tamanhos[chave] = px;
+		}
+	}
 
 	if (prefs.transposicoes) {
 		folha.momentos.forEach(momento => {

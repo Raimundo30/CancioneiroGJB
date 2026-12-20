@@ -706,6 +706,8 @@ export function animarEntrada(elemento, dir) {
 // "Automático" (preferência tamanhoLetra = null): a linha mais longa cabe na largura (como antes).
 // Escolhido (A− A+ no menu, ou zoom de dois dedos sobre a letra): tamanho fixo em px,
 // e as linhas longas passam para a linha de baixo em vez de encolher.
+// Tamanho próprio: a página pode ter o seu (a folha guarda um por cântico, neste dispositivo);
+// quando o tem, A− A+ e o zoom mudam esse, e o geral fica como estava.
 // =============================================================================
 
 const TAMANHO_MIN = 12;
@@ -715,9 +717,37 @@ const TAMANHO_REFERENCIA = 18; // = 100 %
 
 const limitarTamanho = (n) => Math.max(TAMANHO_MIN, Math.min(TAMANHO_MAX, Math.round(n / TAMANHO_PASSO) * TAMANHO_PASSO));
 
-function tamanhoEscolhido() {
+// { obter: () => px ou null, definir: (px ou null) => void } da página aberta; o router limpa ao mudar de página
+let _tamanhoProprio = null;
+
+/** A folha diz onde está o tamanho do cântico à vista (null: só há o tamanho geral) */
+export function definirTamanhoProprio(fonte) {
+	_tamanhoProprio = fonte || null;
+}
+
+function tamanhoGeral() {
 	const n = Number(preferencias.obter("tamanhoLetra"));
 	return Number.isFinite(n) && n > 0 ? limitarTamanho(n) : null;
+}
+
+function tamanhoProprio() {
+	const n = Number(_tamanhoProprio?.obter());
+	return Number.isFinite(n) && n > 0 ? limitarTamanho(n) : null;
+}
+
+function tamanhoEscolhido() {
+	return tamanhoProprio() ?? tamanhoGeral();
+}
+
+/** Grava o tamanho: no da página, se o há; senão, no geral (null = automático) */
+function gravarTamanho(px) {
+	if (_tamanhoProprio) {
+		_tamanhoProprio.definir(px);
+		ajustarTodasAsLetras();
+		document.dispatchEvent(new CustomEvent("tamanho-letra-alterado"));
+	} else {
+		preferencias.definir("tamanhoLetra", px);
+	}
 }
 
 function aplicarTamanhoFixo(container, px) {
@@ -795,29 +825,40 @@ function tamanhoAtual() {
 /** A− (passo -1) ou A+ (passo 1). Parte do tamanho que se vê, mesmo em "Automático". */
 export function mudarTamanhoLetra(passo) {
 	const novo = limitarTamanho(tamanhoAtual() + passo * TAMANHO_PASSO);
-	preferencias.definir("tamanhoLetra", novo);
+	gravarTamanho(novo);
 	return novo;
 }
 
+/** Na folha, com tamanho próprio: volta ao geral. Senão: volta ao automático. */
 export function reporTamanhoLetra() {
-	preferencias.definir("tamanhoLetra", null);
+	if (_tamanhoProprio && tamanhoProprio()) gravarTamanho(null);
+	else preferencias.definir("tamanhoLetra", null);
 }
 
-/** "Automático" ou "120 %" (para o menu) */
+/** "Automático", "120 %" ou "120 % · só este cântico nesta folha" (para o menu) */
 export function descreverTamanhoLetra() {
 	const fixo = tamanhoEscolhido();
-	return fixo ? `${Math.round(fixo / TAMANHO_REFERENCIA * 100)} %` : "Automático (cabe na largura)";
+	const texto = fixo ? `${Math.round(fixo / TAMANHO_REFERENCIA * 100)} %` : "Automático (cabe na largura)";
+	return tamanhoProprio() ? `${texto} · só este cântico nesta folha` : texto;
 }
 
+/** proprio: há tamanho deste cântico; porCantico: a página guarda um por cântico (folha) */
 export function limitesTamanhoLetra() {
 	const fixo = tamanhoEscolhido();
-	return { minimo: fixo === TAMANHO_MIN, maximo: fixo === TAMANHO_MAX, escolhido: Boolean(fixo) };
+	return {
+		minimo: fixo === TAMANHO_MIN, maximo: fixo === TAMANHO_MAX,
+		escolhido: Boolean(fixo), proprio: Boolean(tamanhoProprio()), porCantico: Boolean(_tamanhoProprio)
+	};
 }
 
 /**
- * Zoom de dois dedos sobre a letra: muda o tamanho em passos de 2 px e grava ao largar.
- * O elemento tem touch-action: pan-y no CSS (o browser não faz zoom à página aí).
+ * Zoom de dois dedos em toda a área do cântico: muda o tamanho em passos de 2 px e grava ao largar.
+ * Fora da área: a barra de cima, a navegação de baixo, o balão, o índice e as janelas.
+ * O zoom da página está desligado no index.html (user-scalable=no) e, para o iPhone, que o ignora,
+ * as páginas de leitura têm touch-action: pan-y (style.css).
  */
+const FORA_DA_AREA_DO_CANTICO = ".barra, .nav-baixo, .balao, .balao-fechado, .leitura-indice, .indice-flutuante, .ui-fundo";
+
 export function ligarZoomLetra(elemento, sinal) {
 	let distanciaInicial = 0;
 	let tamanhoInicial = 0;
@@ -826,9 +867,10 @@ export function ligarZoomLetra(elemento, sinal) {
 		e.touches[0].clientX - e.touches[1].clientX,
 		e.touches[0].clientY - e.touches[1].clientY
 	);
+	const foraDaArea = (e) => [...e.touches].some(t => t.target instanceof Element && t.target.closest(FORA_DA_AREA_DO_CANTICO));
 
 	elemento.addEventListener("touchstart", (e) => {
-		if (e.touches.length !== 2) return;
+		if (e.touches.length !== 2 || foraDaArea(e)) return;
 		distanciaInicial = distancia(e) || 1;
 		tamanhoInicial = tamanhoAtual();
 		ultimo = null;
@@ -846,7 +888,7 @@ export function ligarZoomLetra(elemento, sinal) {
 	const largar = (e) => {
 		if (!distanciaInicial || e.touches.length >= 2) return;
 		distanciaInicial = 0;
-		if (ultimo !== null && ultimo !== tamanhoEscolhido()) preferencias.definir("tamanhoLetra", ultimo);
+		if (ultimo !== null && ultimo !== tamanhoEscolhido()) gravarTamanho(ultimo);
 		ultimo = null;
 	};
 	elemento.addEventListener("touchend", largar, { passive: true, signal: sinal });

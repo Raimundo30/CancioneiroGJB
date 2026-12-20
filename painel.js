@@ -182,8 +182,14 @@ function construir() {
 	menos.disabled = limites.minimo;
 	mais.disabled = limites.maximo;
 	tamanho.append(menos, mais);
-	raiz.appendChild(opcao({ texto: "Tamanho da letra", sub: descreverTamanhoLetra() + " · também com dois dedos", direita: tamanho }));
-	if (limites.escolhido) {
+	// Numa folha, A− A+ e os dois dedos mudam só o cântico à vista (fica guardado neste dispositivo)
+	const subTamanho = limites.porCantico
+		? descreverTamanhoLetra() + (limites.proprio ? "" : " · muda só este cântico")
+		: descreverTamanhoLetra() + " · também com dois dedos";
+	raiz.appendChild(opcao({ texto: "Tamanho da letra", sub: subTamanho, direita: tamanho }));
+	if (limites.proprio) {
+		raiz.appendChild(opcao({ icone: "↺", texto: "Repor neste cântico", sub: "Volta ao tamanho dos outros cânticos", acao: () => { reporTamanhoLetra(); redesenhar(); } }));
+	} else if (limites.escolhido && !limites.porCantico) {
 		raiz.appendChild(opcao({ icone: "↺", texto: "Tamanho automático", sub: "Volta a caber na largura do ecrã", acao: () => { reporTamanhoLetra(); redesenhar(); } }));
 	}
 

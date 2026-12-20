@@ -120,7 +120,7 @@ async function initCantico(canticoId) {
 	});
 
 	ligarGestos(document.getElementById("cantico-corpo"), mover, sinal);
-	ligarZoomLetra(conteudo, sinal);
+	ligarZoomLetra(document, sinal); // em toda a área do cântico (fora da barra, da navegação e do balão)
 
 	definirMenuPagina({
 		atalhos: [{ icone: "➦", texto: "Partilhar", acao: () => partilharLink(location.href, titulo) }],

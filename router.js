@@ -3,7 +3,7 @@
 
 import { visibilidade } from "./preferencias.js";
 import { dbApi } from "./db-init.js";
-import { fecharCamadas, definirMenuPagina, confirmar, avisar, pedirTexto } from "./ui.js";
+import { fecharCamadas, definirMenuPagina, definirTamanhoProprio, confirmar, avisar, pedirTexto } from "./ui.js";
 import { renderHome } from "./inicio.js";
 import { renderFolha } from "./folha.js";
 import { renderCantico } from "./cantico.js";
@@ -56,8 +56,11 @@ function resolveRoute() {
 	visibilidade.limpar();
 	// O menu ⋮ e o CSS sabem em que página se está (os editores mantêm o aspeto antigo até à 6a2)
 	definirMenuPagina(null);
+	definirTamanhoProprio(null); // o tamanho da letra por cântico é só da folha aberta
 	const app = document.getElementById("app");
 	if (app) app.dataset.pagina = ({ "/folha": "folha", "/cantico": "cantico", "/editor-folha": "editor-folha", "/editor-cantico": "editor-cantico" })[path] || "inicio";
+	// Páginas de leitura: o zoom de dois dedos é da letra (no iPhone, que não respeita o user-scalable=no)
+	document.documentElement.classList.toggle("pagina-leitura", path === "/folha" || path === "/cantico");
 	window.scrollTo(0, 0);
 
 	switch (path) {

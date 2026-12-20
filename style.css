@@ -2156,7 +2156,12 @@ input:checked + .slider:before {
 	flex: 1;
 	min-width: 0;
 	padding: 4px 16px 150px;
-	touch-action: pan-y;	/* o zoom de dois dedos muda o tamanho da letra (ui.js), não a página */
+}
+
+/* Folha e cântico: o zoom de dois dedos muda o tamanho da letra (ui.js), não a página.
+   O index.html já desliga o zoom da página (user-scalable=no); isto é para o iPhone, que o ignora. */
+html.pagina-leitura {
+	touch-action: pan-y;
 }
 
 @media (min-width: 700px) {
