@@ -144,19 +144,41 @@ function ehPermissaoNegada(erro) {
 	return erro && (erro.code === "permission-denied" || /PERMISSION_DENIED/i.test(erro.message || ""));
 }
 
+// --- JANELAS ---
+// O router põe as janelas da app (ui.js); sem elas, usam-se as do browser.
+//   pedirTexto({ titulo, mensagem, valor, tipo, validar }) → texto ou null;  avisar(mensagem) → quando fecha
+const dialogos = {
+	async pedirTexto({ titulo = "", mensagem = "", valor = "", validar = null }) {
+		let sugestao = valor;
+		while (true) {
+			const texto = prompt([titulo, mensagem].filter(Boolean).join("\n"), sugestao);
+			if (texto === null) return null;
+			const problema = validar ? validar(texto.trim()) : null;
+			if (!problema) return texto.trim();
+			alert(problema);
+			sugestao = texto;
+		}
+	},
+	async avisar(mensagem) {
+		alert(mensagem);
+	}
+};
+
+function definirDialogos(novos) {
+	Object.assign(dialogos, novos);
+}
+
 /**
  * Pede um código novo ao utilizador (sugere um gerado). Devolve null se cancelar.
  */
-function pedirNovoCodigo(mensagem = "Defina um código de edição para a folha") {
-	let sugestao = AuthUtils.gerarCodigo();
-	while (true) {
-		const codigo = prompt(`${mensagem} (mínimo ${CODIGO_MINIMO} caracteres).\nPode usar o código sugerido:`, sugestao);
-		if (codigo === null) return null;
-		const limpo = codigo.trim();
-		if (limpo.length >= CODIGO_MINIMO) return limpo;
-		alert(`O código tem de ter pelo menos ${CODIGO_MINIMO} caracteres.`);
-		sugestao = limpo || AuthUtils.gerarCodigo();
-	}
+async function pedirNovoCodigo(mensagem = "Defina um código de edição para a folha") {
+	return dialogos.pedirTexto({
+		titulo: mensagem,
+		mensagem: `Mínimo ${CODIGO_MINIMO} caracteres. Pode usar o código sugerido.`,
+		valor: AuthUtils.gerarCodigo(),
+		botao: "Guardar",
+		validar: (texto) => texto.length >= CODIGO_MINIMO ? null : `O código tem de ter pelo menos ${CODIGO_MINIMO} caracteres.`
+	});
 }
 
 // --- ESTADO DO ADMIN ---
@@ -173,7 +195,7 @@ function agendarFimSessaoAdmin() {
 	}
 	temporizadorAdmin = setTimeout(async () => {
 		await signOut(auth);
-		alert("A sessão de administrador terminou (8 horas). Volte a iniciar sessão se precisar.");
+		dialogos.avisar("A sessão de administrador terminou (8 horas). Volte a iniciar sessão se precisar.");
 	}, restante);
 }
 
@@ -349,7 +371,7 @@ async function verificarPacoteNaSessaoDeAdmin() {
 	sessionStorage.setItem(KEY_PACOTE_VERIFICADO, marca);
 	if (resultado.reconstruido) {
 		console.info(`[pacote] ${resultado.criado ? "Criado" : "Atualizado"} com ${resultado.total} cânticos.`);
-		alert(`Pacote de cânticos ${resultado.criado ? "criado" : "atualizado"} (${resultado.total} cânticos).`);
+		dialogos.avisar(`Pacote de cânticos ${resultado.criado ? "criado" : "atualizado"} (${resultado.total} cânticos).`);
 	}
 }
 
@@ -369,6 +391,8 @@ export const dbApi = {
 	CODIGO_MINIMO,
 	gerarCodigo: () => AuthUtils.gerarCodigo(),
 	pedirNovoCodigo,
+	definirDialogos,
+	avisar: (mensagem) => dialogos.avisar(mensagem),
 	obterCodigoGuardado,
 	esquecerCodigo,
 
@@ -562,9 +586,13 @@ export const dbApi = {
 		let codigo = obterCodigoGuardado(folha.id);
 		for (let tentativa = 0; tentativa < 3; tentativa++) {
 			if (!codigo) {
-				const introduzido = prompt("Insira o código de edição desta folha:");
-				if (!introduzido || !introduzido.trim()) return { sucesso: false, erro: "Código não fornecido" };
-				codigo = introduzido.trim();
+				const introduzido = await dialogos.pedirTexto({
+					titulo: "Código de edição",
+					mensagem: tentativa === 0 ? "Insira o código de edição desta folha." : "Código incorreto. Tente outra vez.",
+					botao: "Entrar"
+				});
+				if (!introduzido) return { sucesso: false, cancelado: true, erro: "Código não fornecido" };
+				codigo = introduzido;
 			}
 			try {
 				if (await this.validarCodigo(folha, codigo)) {
@@ -577,7 +605,6 @@ export const dbApi = {
 			}
 			esquecerCodigo(folha.id);
 			codigo = null;
-			alert("Código incorreto.");
 		}
 		return { sucesso: false, erro: "Código incorreto" };
 	},
@@ -779,13 +806,19 @@ export const dbApi = {
 	/**
 	 * Autentica como administrador. A sessão acaba ao fechar o separador ou ao fim de 8 horas.
 	 */
-	authAdmin: async function () {
+	authAdmin: async function (codigoDado = null) {
 		if (this.isAdminAuthenticated()) {
 			return { sucesso: true, ja_autenticado: true };
 		}
 
-		const codigo = prompt("Código de administrador:");
-		if (!codigo) return { sucesso: false, erro: "Código não fornecido" };
+		const codigo = codigoDado ?? await dialogos.pedirTexto({
+			titulo: "Entrar como admin",
+			mensagem: "Senha de administrador:",
+			tipo: "password",
+			autocomplete: "current-password",
+			botao: "Entrar"
+		});
+		if (!codigo) return { sucesso: false, cancelado: true, erro: "Código não fornecido" };
 
 		try {
 			await persistenciaPronta;

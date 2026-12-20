@@ -3,8 +3,21 @@
 <html lang="pt">
 	<head>
 		<meta charset="UTF-8">
-		<meta name="viewport" content="width=device-width, initial-scale=1.0">
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+		<meta name="theme-color" content="#fff8f5">
 		<title>Cancioneiro</title>
+
+		<!-- Tema antes de desenhar (sem piscar a branco no modo escuro). O mesmo está em preferencias.js -->
+		<script>
+			(function () {
+				var tema = "auto";
+				try { tema = JSON.parse(localStorage.getItem("cancioneiro_prefs") || "{}").tema || "auto"; } catch (e) {}
+				var escuro = tema === "escuro" || (tema !== "claro" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+				document.documentElement.dataset.tema = escuro ? "escuro" : "claro";
+				document.querySelector('meta[name="theme-color"]').content = escuro ? "#19120e" : "#fff8f5";
+			})();
+		</script>
+
 		<link rel="stylesheet" href="style.css">
 
 		<!-- Google tag (gtag.js) -->

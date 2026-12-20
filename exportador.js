@@ -2,7 +2,7 @@
 
 import { preferencias, visibilidade } from "./preferencias.js";
 import { parseChordPro, renderizarCantico, lerCapo, tonalidade, descreverTom, escaparHtml } from "./parser.js";
-import { abrirJanela, urlQRCode } from "./ui.js";
+import { abrirJanela, urlQRCode, avisar } from "./ui.js";
 import { linkPartilha } from "./folhas.js";
 import { estadoFolha, carregarCantico, ocultarAtualFolha, capoDaEntrada } from "./folha.js";
 
@@ -271,7 +271,7 @@ const ExportService = {
             folha.momentos.flatMap(m => m.canticos.map(async c => ({ momento: m, entrada: c, canticoData: await carregarCantico(c.canticoId) })))
         )).filter(i => i.canticoData);
 
-        if (!itens.length) return alert("Não há cânticos para exportar.");
+        if (!itens.length) return avisar("Não há cânticos para exportar.");
 
         await ExportService.prepararDependencias(formato);
 
@@ -391,7 +391,7 @@ const ExportUI = {
                     } catch (e) {
                         console.error("Erro na exportação:", e);
                         status.textContent = "Erro na exportação.";
-                        alert("Não foi possível exportar a folha.");
+                        avisar("Não foi possível exportar a folha.");
                     } finally {
                         botao.disabled = false;
                     }

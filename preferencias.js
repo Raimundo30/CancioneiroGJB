@@ -7,7 +7,9 @@ export const preferencias = (function () {
 		idioma: "pt",
 		mostrarAcordes: true,	// ← novo, guardado em sessionStorage
 		ordemFolhas: "data",	// "data" ou "alfa"
-		ocultarCantico: []		// o que está escondido na página do cântico (menu "Mostrar")
+		ocultarCantico: [],		// o que está escondido na página do cântico (menu "Mostrar")
+		tema: "auto",			// "auto" (segue o sistema), "claro" ou "escuro"
+		tamanhoLetra: null		// null = ajusta à largura; número = px escolhidos (A− A+ ou zoom)
 	};
 
 	// --- Preferências globais (localStorage) ---
@@ -44,10 +46,26 @@ export const preferencias = (function () {
 			atual[chave] = valor;
 			guardar(atual);
 		}
+		if (chave === "tema") aplicarTema();
 		document.dispatchEvent(new CustomEvent("preferencia-alterada", {
 			detail: { chave, valor }
 		}));
 	}
+
+	// --- Tema: <html data-tema="claro|escuro">; em "Automático" segue o sistema (o index.html faz o mesmo ao abrir) ---
+	const sistemaEscuro = typeof window !== "undefined" && window.matchMedia
+		? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+	function aplicarTema() {
+		const raiz = typeof document !== "undefined" ? document.documentElement : null;
+		if (!raiz) return;
+		const tema = atual.tema;
+		const escuro = tema === "escuro" || (tema !== "claro" && Boolean(sistemaEscuro?.matches));
+		raiz.dataset.tema = escuro ? "escuro" : "claro";
+		const meta = document.querySelector('meta[name="theme-color"]');
+		if (meta) meta.content = escuro ? "#19120e" : "#fff8f5";
+	}
+	sistemaEscuro?.addEventListener?.("change", aplicarTema);
 
 	// --- Transposição por cântico (localStorage, chave única por id) ---
 	function obterTransposicao(canticoId) {
@@ -122,6 +140,7 @@ export const preferencias = (function () {
 	return {
 		obter,
 		definir,
+		aplicarTema,
 		opcoesDesenho,
 		obterTransposicao,
 		alterarTransposicao,

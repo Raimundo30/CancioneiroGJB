@@ -428,12 +428,29 @@ export function renderizarLinha(tokens, mostrarAcordes, notacao, semitons, alter
 
 	let html = '<div class="linha-letra">';
 
+	// Palavras (fase 6a): o texto de cada token divide-se nos espaços (o acorde fica no 1.º pedaço)
+	// e os pedaços juntam-se por palavra. Quando a letra tem tamanho fixo e a linha não cabe,
+	// a linha só parte entre palavras ("novo dia"), nunca a meio ("novo d / ia").
+	// O pedaço do acorde fica com pelo menos tantas letras como o acorde (senão ficava um buraco).
+	const pedacos = [];
 	for (const token of tokens) {
-		if (token.chord && mostrarAcordes) {
-			// Transpõe e converte notação
-			const acorde = apresentarAcordes(token.chord, { semitons, alteracao, notacao });
+		const acorde = token.chord && mostrarAcordes ? apresentarAcordes(token.chord, { semitons, alteracao, notacao }) : null;
+		const partes = String(token.text ?? "").split(/(?<=\s)/);
+		let primeiro = partes.shift() ?? "";
+		while (acorde && partes.length && primeiro.length < acorde.length + 1) primeiro += partes.shift();
+		pedacos.push({ chord: token.chord, acorde, text: primeiro });
+		partes.forEach(texto => pedacos.push({ chord: null, acorde: null, text: texto }));
+	}
+	let anterior = null;
+
+	for (const token of pedacos) {
+		const comecaPalavra = anterior === null || /\s$/.test(anterior.text);
+		if (comecaPalavra) html += (anterior === null ? "" : "</span>") + '<span class="palavra">';
+		anterior = token;
+		if (token.acorde) {
+			// Já transposto e na notação escolhida (acima)
 			html += `<span class="token">
-			<span class="acorde">${escaparHtml(acorde)}</span>
+			<span class="acorde">${escaparHtml(token.acorde)}</span>
 			<span class="silaba">${escaparHtml(token.text) || "\u00A0"}</span>
 			</span>`;
 		} else {
@@ -445,6 +462,7 @@ export function renderizarLinha(tokens, mostrarAcordes, notacao, semitons, alter
 		}
 	}
 
+	if (anterior !== null) html += "</span>";
 	html += '</div>';
 	return html;
 }

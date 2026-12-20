@@ -1,259 +1,273 @@
-// painel.js — Painel de definições (o botão ⚙ de todas as páginas)
-// O HTML está aqui (antes era o painel.html, descarregado à parte depois de a página abrir).
+// painel.js — Menu ⋮ de todas as páginas (antes: painel de definições ⚙)
+// Um só menu: atalhos · "Esta folha" / "Este cântico" · Definições · Folhas privadas (início) · Admin.
+// No telemóvel sobe de baixo; em ecrãs largos abre de lado (ui.js: abrirMenu).
+// Cada página diz o que tem de seu com definirMenuPagina (ui.js); o resto está aqui.
 
 import { getRoute, navigate } from "./router.js";
 import { dbApi } from "./db-init.js";
 import * as folhas from "./folhas.js";
 import { preferencias, visibilidade } from "./preferencias.js";
-import { criarCaixa } from "./ui.js";
 import {
-	estadoFolha, guardarPrefsLocais, predefinicaoOcultarFolha, ocultarAtualFolha, definirOcultarFolha
-} from "./folha.js";
+	abrirMenu, menuPagina, alternarEcraInteiro, mudarTamanhoLetra, reporTamanhoLetra,
+	descreverTamanhoLetra, limitesTamanhoLetra, avisar, confirmar, notificar
+} from "./ui.js";
+import { estadoFolha, predefinicaoOcultarFolha, ocultarAtualFolha, definirOcultarFolha } from "./folha.js";
 
-const HTML_PAINEL = `
-	<!-- Definições gerais -->
-	<div id="painel-definicoes-gerais">
-		<div class="definicao-grupo">
-			<label>Acordes</label>
-			<div class="opcoes-toggle">
-				<button class="opcao-toggle" data-pref="mostrarAcordes" data-valor="true">Mostrar</button>
-				<button class="opcao-toggle" data-pref="mostrarAcordes" data-valor="false">Ocultar</button>
-			</div>
-		</div>
-		<div class="definicao-grupo">
-			<label>Notação de acordes</label>
-			<div class="opcoes-toggle">
-				<button class="opcao-toggle" data-pref="notacao" data-valor="anglo">CDEFGAB</button>
-				<button class="opcao-toggle" data-pref="notacao" data-valor="latino">DóRéMi</button>
-			</div>
-		</div>
-	</div>
+let menu = null;
+const abertos = { mostrar: false, reciclagem: false }; // partes que se abrem dentro do menu
 
-	<!-- Visualização -->
-	<div id="painel-definicoes-visualizacao">
-		<hr class="painel-separador">
-		<div class="painel-secao-titulo">Visualização</div>
-
-		<div class="definicao-grupo toggle">
-			<span>Full Screen</span>
-			<label class="switch">
-				<input type="checkbox" id="toggle-fullscreen">
-				<span class="slider round"></span>
-			</label>
-		</div>
-
-		<div class="definicao-grupo toggle folha">
-			<span>Ver por página</span>
-			<label class="switch">
-				<input type="checkbox" id="toggle-verPaginas">
-				<span class="slider round"></span>
-			</label>
-		</div>
-
-		<!-- Mostrar: o que se vê além da letra e dos acordes (lista preenchida em renderizarMostrar) -->
-		<div class="definicao-grupo folha cantico editor-folha" id="grupo-mostrar">
-			<button class="btn-normal btn-texto" id="btn-mostrar" aria-expanded="false">Mostrar…</button>
-			<div id="lista-mostrar" class="lista-mostrar oculto">
-				<p class="painel-nota" id="nota-mostrar"></p>
-				<div class="export-opcoes" id="opcoes-mostrar"></div>
-				<div class="painel-botoes-linha">
-					<button class="btn-normal btn-texto" id="btn-repor-mostrar">Repor</button>
-				</div>
-			</div>
-		</div>
-	</div>
-
-	<!-- Folhas privadas: cópia num ficheiro e reciclagem local -->
-	<div id="painel-folhas-privadas">
-		<hr class="painel-separador">
-		<div class="painel-secao-titulo">Folhas privadas</div>
-		<p class="painel-nota">Ficam só neste dispositivo. Exporte uma cópia para não as perder.</p>
-		<div class="painel-botoes-linha">
-			<button class="btn-normal btn-texto" id="btn-exportar-privadas">Exportar</button>
-			<button class="btn-normal btn-texto" id="btn-importar-privadas">Importar</button>
-			<input type="file" id="input-importar-privadas" accept=".json,application/json" hidden>
-		</div>
-		<div class="painel-botoes-linha">
-			<button class="btn-normal btn-texto" id="btn-reciclagem-privadas">Reciclagem</button>
-		</div>
-		<ul id="lista-reciclagem-privadas" class="lista-reciclagem oculto"></ul>
-	</div>
-
-	<!-- Admin -->
-	<div id="painel-definicoes-admin">
-		<hr class="painel-separador">
-
-		<div class="definicao-grupo toggle">
-			<span>Admin</span>
-			<label class="switch">
-				<input type="checkbox" id="toggle-admin">
-				<span class="slider round"></span>
-			</label>
-		</div>
-
-		<div class="admin oculto">
-			<div id="novo-cantico">
-				<button class="btn-normal btn-texto" id="btn-novo-cantico">Adicionar Novo Cântico</button>
-			</div>
-
-			<!-- Apagar cântico: move-o para a reciclagem (bin-canticos) -->
-			<div id="apagar-cantico" class="cantico">
-				<button class="btn-normal btn-texto" id="btn-apagar-cantico">Apagar Cântico</button>
-			</div>
-
-			<!-- Pacote de cânticos: verifica-se sozinho em cada sessão de admin; isto força a reconstrução -->
-			<div id="reconstruir-pacote">
-				<button class="btn-normal btn-texto" id="btn-reconstruir-pacote" title="Volta a copiar todos os cânticos para o pacote que os visitantes leem">Reconstruir pacote de cânticos</button>
-			</div>
-		</div>
-	</div>
-`;
-
-// O painel é criado uma vez e fica na página (escondido quando fechado)
-const caixa = criarCaixa({ titulo: "Definições", conteudo: HTML_PAINEL, lateral: true, manter: true, id: "painel-definicoes" });
-const painel = caixa.corpo;
-const $ = (seletor) => painel.querySelector(seletor);
-
-function abrirPainel() {
-	atualizarBotoes();
-	caixa.abrir();
+function abrir() {
+	if (menu?.aberta) return;
+	abertos.mostrar = false;
+	abertos.reciclagem = false;
+	menu = abrirMenu({ titulo: "Menu", conteudo: construir(), id: "menu-pagina", aoFechar: () => { menu = null; } });
 }
 
-function fecharPainel() {
-	caixa.fechar();
+function fechar() {
+	return menu?.fechar() ?? Promise.resolve();
 }
 
-// O botão ⚙ está no cabeçalho de cada página (que muda): um só clique delegado
+/** Volta a desenhar o menu aberto (depois de uma escolha), sem perder o sítio do scroll */
+function redesenhar() {
+	if (!menu?.aberta) return;
+	const scroll = menu.corpo.scrollTop;
+	menu.corpo.replaceChildren(construir());
+	menu.corpo.scrollTop = scroll;
+}
+
+// O ⋮ está na barra de cada página (que muda): um só clique delegado. Os editores ainda têm o ⚙.
 document.addEventListener("click", (e) => {
-	if (e.target.closest("#btn-definicoes")) abrirPainel();
+	if (e.target.closest("#btn-menu, #btn-definicoes")) abrir();
 });
 
 // -----------------------------------------------------------------------------
-// Estado dos botões (ao abrir, ao mudar de página e quando o admin entra ou sai)
+// Peças do menu
 // -----------------------------------------------------------------------------
 
-function atualizarBotoes() {
-	const route = getRoute();
-	const ehFolha = route.path === "/folha";
-	const ehCantico = route.path === "/cantico";
-	const ehEditorFolha = route.path === "/editor-folha";
+function el(tag, classe, texto) {
+	const e = document.createElement(tag);
+	if (classe) e.className = classe;
+	if (texto !== undefined) e.textContent = texto;
+	return e;
+}
 
-	painel.querySelectorAll(".opcao-toggle[data-pref][data-valor]").forEach((btn) => {
-		const atual = preferencias.obter(btn.dataset.pref);
-		btn.classList.toggle("ativo", String(atual) === String(btn.dataset.valor));
+function subtitulo(texto) {
+	return el("div", "menu-sub-t", texto);
+}
+
+/** Linha do menu. acao: clique na linha toda; direita: elemento à direita (interruptor, botões…) */
+function opcao({ icone = "", texto, sub = "", acao = null, direita = null, perigo = false, seta = false, expandida = null }) {
+	const linha = el(acao ? "button" : "div", "menu-opcao" + (perigo ? " perigo" : ""));
+	if (acao) {
+		linha.type = "button";
+		linha.addEventListener("click", acao);
+	}
+	if (expandida !== null) linha.setAttribute("aria-expanded", String(expandida));
+	const esquerda = el("span");
+	esquerda.textContent = (icone ? icone + " " : "") + texto;
+	if (sub) esquerda.appendChild(el("small", "", sub));
+	linha.appendChild(esquerda);
+	if (direita) linha.appendChild(direita);
+	else if (seta) linha.appendChild(el("span", "menu-seta", expandida ? "⌃" : "›"));
+	return linha;
+}
+
+/** Botões lado a lado; o ativo tem aria-pressed */
+function segmentado(opcoes, ativo, aoEscolher, largo = false) {
+	const grupo = el("div", "segmentado" + (largo ? " largo" : ""));
+	grupo.setAttribute("role", "group");
+	for (const [valor, texto] of opcoes) {
+		const b = el("button", "", texto);
+		b.type = "button";
+		b.setAttribute("aria-pressed", String(String(valor) === String(ativo)));
+		b.addEventListener("click", (e) => {
+			e.stopPropagation();
+			aoEscolher(valor);
+		});
+		grupo.appendChild(b);
+	}
+	return grupo;
+}
+
+function interruptor(ligado, rotulo, aoMudar) {
+	const b = el("button", "interruptor");
+	b.type = "button";
+	b.setAttribute("role", "switch");
+	b.setAttribute("aria-checked", String(Boolean(ligado)));
+	b.setAttribute("aria-label", rotulo);
+	b.addEventListener("click", (e) => {
+		e.stopPropagation();
+		aoMudar(b.getAttribute("aria-checked") !== "true");
 	});
+	return b;
+}
 
-	const adminAutenticado = dbApi.isAdminAuthenticated();
-	$("#toggle-admin").checked = adminAutenticado;
-	// Elementos só de admin, no painel e na página (ex.: o ✎ do cântico)
-	document.querySelectorAll(".admin").forEach(el => el.classList.toggle("oculto", !adminAutenticado));
-
-	$("#toggle-fullscreen").checked = Boolean(document.fullscreenElement);
-
-	// Mostra só os elementos que fazem sentido na página atual
-	painel.querySelectorAll(".folha, .cantico, .editor-folha").forEach((elemento) => {
-		const visivel = (ehFolha && elemento.classList.contains("folha")) ||
-			(ehCantico && elemento.classList.contains("cantico")) ||
-			(ehEditorFolha && elemento.classList.contains("editor-folha"));
-		elemento.classList.toggle("oculto", !visivel);
-	});
-
-	$("#toggle-verPaginas").checked = Boolean(estadoFolha.folha?.verPaginas);
-
-	renderizarMostrar();
+function botaoTexto(texto, acao, classe = "btn-secundario") {
+	const b = el("button", classe, texto);
+	b.type = "button";
+	b.addEventListener("click", acao);
+	return b;
 }
 
 // -----------------------------------------------------------------------------
-// Ligações (uma só vez: o painel não é recriado)
+// O menu
 // -----------------------------------------------------------------------------
 
-painel.querySelectorAll(".opcao-toggle[data-pref][data-valor]").forEach((btn) => {
-	btn.addEventListener("click", () => {
-		preferencias.definir(btn.dataset.pref, btn.dataset.valor);
-		atualizarBotoes();
-	});
-});
+function construir() {
+	const route = getRoute();
+	const pagina = menuPagina() || {};
+	const raiz = el("div");
 
-$("#toggle-admin").addEventListener("click", async () => {
-	const toggleAdmin = $("#toggle-admin");
-	if (toggleAdmin.checked) {
+	// 1. Atalhos: ecrã inteiro (todas as páginas) e os da página (Partilhar, PDF…)
+	const atalhos = [];
+	if (document.fullscreenEnabled) {
+		const dentro = Boolean(document.fullscreenElement);
+		atalhos.push({ icone: "⛶", texto: dentro ? "Sair do ecrã inteiro" : "Ecrã inteiro", ativo: dentro, acao: alternarEcraInteiro });
+	}
+	atalhos.push(...(pagina.atalhos || []));
+	if (atalhos.length) {
+		const zona = el("div", "menu-atalhos");
+		for (const a of atalhos) {
+			const b = el("button", "menu-atalho" + (a.ativo ? " ativo" : ""));
+			b.type = "button";
+			b.append(el("span", "", a.icone), document.createTextNode(a.texto));
+			b.addEventListener("click", async () => { await fechar(); a.acao(); });
+			zona.appendChild(b);
+		}
+		raiz.appendChild(zona);
+	}
+
+	// 2. Esta folha / Este cântico
+	const ctxMostrar = contextoMostrar();
+	const opcoesPagina = pagina.seccao?.opcoes || [];
+	if (opcoesPagina.length || ctxMostrar) {
+		raiz.appendChild(subtitulo(pagina.seccao?.titulo || (route.path === "/cantico" ? "Este cântico" : "Esta folha")));
+		if (ctxMostrar) {
+			raiz.appendChild(opcao({
+				icone: "👁", texto: "Mostrar…", sub: ctxMostrar.resumo, seta: true, expandida: abertos.mostrar,
+				acao: () => { abertos.mostrar = !abertos.mostrar; redesenhar(); }
+			}));
+			if (abertos.mostrar) raiz.appendChild(construirMostrar(ctxMostrar));
+		}
+		for (const o of opcoesPagina) {
+			if (o.visivel === false) continue;
+			raiz.appendChild(opcao({ ...o, acao: async () => { await fechar(); o.acao(); } }));
+		}
+	}
+
+	// 3. Definições
+	raiz.appendChild(subtitulo("Definições"));
+	raiz.appendChild(segmentado(
+		[["auto", "Automático"], ["claro", "Claro"], ["escuro", "Escuro"]],
+		preferencias.obter("tema") || "auto",
+		(v) => { preferencias.definir("tema", v); redesenhar(); },
+		true
+	));
+	raiz.appendChild(opcao({
+		texto: "Notação",
+		direita: segmentado([["anglo", "C D E"], ["latino", "Dó Ré Mi"]], preferencias.obter("notacao"),
+			(v) => { preferencias.definir("notacao", v); redesenhar(); })
+	}));
+	raiz.appendChild(opcao({
+		texto: "Acordes",
+		direita: interruptor(preferencias.obter("mostrarAcordes"), "Mostrar acordes",
+			(v) => { preferencias.definir("mostrarAcordes", v); redesenhar(); })
+	}));
+	const limites = limitesTamanhoLetra();
+	const tamanho = el("div", "tamanho");
+	const menos = botaoTexto("A−", (e) => { e.stopPropagation(); mudarTamanhoLetra(-1); redesenhar(); }, "");
+	const mais = botaoTexto("A+", (e) => { e.stopPropagation(); mudarTamanhoLetra(1); redesenhar(); }, "");
+	menos.title = "Letra mais pequena";
+	mais.title = "Letra maior";
+	menos.disabled = limites.minimo;
+	mais.disabled = limites.maximo;
+	tamanho.append(menos, mais);
+	raiz.appendChild(opcao({ texto: "Tamanho da letra", sub: descreverTamanhoLetra() + " · também com dois dedos", direita: tamanho }));
+	if (limites.escolhido) {
+		raiz.appendChild(opcao({ icone: "↺", texto: "Tamanho automático", sub: "Volta a caber na largura do ecrã", acao: () => { reporTamanhoLetra(); redesenhar(); } }));
+	}
+
+	// 4. Folhas privadas (só na página inicial)
+	if (route.path === "/") {
+		raiz.appendChild(subtitulo("Folhas privadas"));
+		raiz.appendChild(opcao({ icone: "⤓", texto: "Exportar", sub: "Ficam só neste dispositivo: guarde uma cópia", acao: exportarPrivadas }));
+		raiz.appendChild(opcao({ icone: "⤒", texto: "Importar", sub: "De um ficheiro exportado", acao: importarPrivadas }));
+		raiz.appendChild(opcao({
+			icone: "♻", texto: "Reciclagem", sub: "Folhas apagadas nos últimos 30 dias", seta: true, expandida: abertos.reciclagem,
+			acao: () => { abertos.reciclagem = !abertos.reciclagem; redesenhar(); }
+		}));
+		if (abertos.reciclagem) raiz.appendChild(construirReciclagem());
+	}
+
+	// 5. Admin
+	const admin = dbApi.isAdminAuthenticated();
+	raiz.appendChild(subtitulo("Admin"));
+	raiz.appendChild(opcao({
+		icone: "🔑", texto: admin ? "Admin" : "Entrar como admin", sub: admin ? "Sessão aberta (acaba ao fim de 8 horas)" : "",
+		direita: interruptor(admin, "Admin", alternarAdmin)
+	}));
+	if (admin) {
+		raiz.appendChild(opcao({ icone: "＋", texto: "Novo cântico", acao: async () => { await fechar(); navigate("/editor-cantico"); } }));
+		if (route.path === "/cantico") {
+			raiz.appendChild(opcao({ icone: "🗑", texto: "Apagar este cântico", sub: "Vai para a reciclagem dos cânticos", perigo: true, acao: apagarCantico }));
+		}
+		raiz.appendChild(opcao({ icone: "⟳", texto: "Reconstruir pacote de cânticos", sub: "Volta a copiar todos os cânticos para o pacote que os visitantes leem", acao: reconstruirPacote }));
+	}
+
+	return raiz;
+}
+
+// -----------------------------------------------------------------------------
+// Admin
+// -----------------------------------------------------------------------------
+
+async function alternarAdmin(ligar) {
+	if (ligar) {
 		const resultado = await dbApi.authAdmin();
-		if (!resultado.sucesso) toggleAdmin.checked = false;
+		if (!resultado.sucesso && !resultado.cancelado) await avisar(resultado.erro || "Não foi possível entrar.");
+		if (resultado.sucesso) notificar("Sessão de admin aberta");
 	} else {
 		await dbApi.logoutAdmin();
+		notificar("Saiu de admin");
 	}
-	atualizarBotoes();
-	document.dispatchEvent(new CustomEvent("admin-alterado", { detail: { autenticado: toggleAdmin.checked } }));
-});
+	atualizarAdmin();
+	redesenhar();
+	document.dispatchEvent(new CustomEvent("admin-alterado", { detail: { autenticado: dbApi.isAdminAuthenticated() } }));
+}
 
-$("#toggle-fullscreen").addEventListener("change", async () => {
-	const toggle = $("#toggle-fullscreen");
-	try {
-		if (toggle.checked) {
-			await document.documentElement.requestFullscreen();
-		} else if (document.fullscreenElement) {
-			await document.exitFullscreen();
-		}
-	} catch (erro) {
-		console.error("Erro ao alternar fullscreen:", erro);
-		toggle.checked = Boolean(document.fullscreenElement);
-	}
-	atualizarBotoes();
-});
-
-$("#toggle-verPaginas").addEventListener("change", () => {
-	const valor = Boolean($("#toggle-verPaginas").checked);
-	if (estadoFolha.folha) {
-		estadoFolha.folha.verPaginas = valor;
-		guardarPrefsLocais(estadoFolha.folha);
-	}
-	document.dispatchEvent(new CustomEvent("preferencia-alterada", { detail: { chave: "verPaginas", valor } }));
-});
-
-$("#btn-novo-cantico").addEventListener("click", () => {
-	if (dbApi.isAdminAuthenticated()) {
-		navigate("/editor-cantico");
-		fecharPainel();
-	} else {
-		alert("Apenas administradores podem criar novos cânticos");
-	}
-});
-
-$("#btn-apagar-cantico").addEventListener("click", async () => {
-	if (!dbApi.isAdminAuthenticated()) {
-		alert("Apenas administradores podem apagar cânticos");
-		return;
-	}
+async function apagarCantico() {
+	if (!dbApi.isAdminAuthenticated()) return;
 	const canticoId = getRoute().params.get("id");
-	if (!confirm("Tem a certeza que deseja apagar este cântico com ID " + canticoId + "? Esta ação não pode ser desfeita. Prima OK para confirmar.")) return;
-	const result = await dbApi.apagarCantico(canticoId);
-	if (result.sucesso) {
-		alert("Cântico apagado com sucesso.");
-		fecharPainel();
+	const sim = await confirmar({
+		titulo: "Apagar este cântico?",
+		mensagem: `O cântico "${document.querySelector(".pagina-titulo")?.textContent || canticoId}" vai para a reciclagem dos cânticos e deixa de aparecer na app.`,
+		botao: "Apagar",
+		perigo: true
+	});
+	if (!sim) return;
+	const resultado = await dbApi.apagarCantico(canticoId);
+	if (resultado.sucesso) {
+		await fechar();
+		notificar("Cântico apagado");
 		navigate("/");
 	} else {
-		alert("Erro ao apagar o cântico: " + result.mensagem);
+		await avisar("Erro ao apagar o cântico: " + resultado.mensagem);
 	}
-});
+}
 
-$("#btn-reconstruir-pacote").addEventListener("click", async () => {
-	const btn = $("#btn-reconstruir-pacote");
-	if (!dbApi.isAdminAuthenticated()) {
-		alert("Apenas administradores podem reconstruir o pacote de cânticos");
-		return;
-	}
-	const textoOriginal = btn.textContent;
-	btn.disabled = true;
-	btn.textContent = "A reconstruir…";
+async function reconstruirPacote() {
+	if (!dbApi.isAdminAuthenticated()) return;
+	notificar("A reconstruir o pacote…", 4000);
 	const resultado = await dbApi.verificarPacote(true);
-	btn.disabled = false;
-	btn.textContent = textoOriginal;
-	if (resultado.sucesso) {
-		alert(`Pacote reconstruído com ${resultado.total} cânticos.`);
-	} else {
-		alert("Erro ao reconstruir o pacote: " + resultado.erro);
-	}
-});
+	if (resultado.sucesso) await avisar(`Pacote reconstruído com ${resultado.total} cânticos.`);
+	else await avisar("Erro ao reconstruir o pacote: " + resultado.erro);
+}
+
+/** Elementos só de admin na página (classe .admin) */
+function atualizarAdmin() {
+	const admin = dbApi.isAdminAuthenticated();
+	document.querySelectorAll("#app .admin").forEach(e => e.classList.toggle("oculto", !admin));
+}
 
 // -----------------------------------------------------------------------------
 // Menu "Mostrar": o que se vê além da letra e dos acordes
@@ -264,12 +278,18 @@ $("#btn-reconstruir-pacote").addEventListener("click", async () => {
 
 function contextoMostrar() {
 	const route = getRoute();
+	const resumo = (obter, tipo) => {
+		const n = visibilidade.OPCOES[tipo].length - obter().length;
+		return `${n} de ${visibilidade.OPCOES[tipo].length} à vista`;
+	};
 
 	if (route.path === "/cantico") {
+		const obter = () => visibilidade.normalizar(preferencias.obter("ocultarCantico"), "cantico") || [];
 		return {
 			tipo: "cantico",
 			nota: "Vale para todos os cânticos, neste dispositivo.",
-			obter: () => visibilidade.normalizar(preferencias.obter("ocultarCantico"), "cantico") || [],
+			resumo: resumo(obter, "cantico"),
+			obter,
 			definir: (lista) => preferencias.definir("ocultarCantico", lista),
 			repor: () => preferencias.definir("ocultarCantico", [])
 		};
@@ -278,6 +298,7 @@ function contextoMostrar() {
 		return {
 			tipo: "folha",
 			nota: "Só neste dispositivo. “Repor” volta ao que está definido na folha.",
+			resumo: resumo(ocultarAtualFolha, "folha"),
 			obter: ocultarAtualFolha,
 			definir: definirOcultarFolha,
 			repor: () => definirOcultarFolha(null)
@@ -288,10 +309,12 @@ function contextoMostrar() {
 			estadoFolha.folha.ocultar = visibilidade.normalizar(lista, "folha");
 			folhas.guardar(estadoFolha.folha);
 		};
+		const obter = () => predefinicaoOcultarFolha(estadoFolha.folha);
 		return {
 			tipo: "folha",
 			nota: "O que todos veem ao abrir esta folha. Cada pessoa pode mudar no seu dispositivo.",
-			obter: () => predefinicaoOcultarFolha(estadoFolha.folha),
+			resumo: resumo(obter, "folha"),
+			obter,
 			definir: gravar,
 			repor: () => gravar([...visibilidade.OCULTAS_FOLHA_POR_OMISSAO])
 		};
@@ -299,49 +322,29 @@ function contextoMostrar() {
 	return null;
 }
 
-function renderizarMostrar() {
-	const lista = $("#lista-mostrar");
-	const opcoes = $("#opcoes-mostrar");
-	if (lista.classList.contains("oculto")) return;
-
-	const ctx = contextoMostrar();
-	opcoes.replaceChildren();
-	if (!ctx) {
-		lista.classList.add("oculto");
-		return;
-	}
-	$("#nota-mostrar").textContent = ctx.nota;
-
+function construirMostrar(ctx) {
+	const zona = el("div", "menu-dentro");
+	zona.appendChild(el("p", "painel-nota", ctx.nota));
 	const ocultas = ctx.obter();
 	for (const [chave, rotulo] of visibilidade.OPCOES[ctx.tipo]) {
-		const label = document.createElement("label");
-		label.className = "export-opcao";
-		const caixaOpcao = document.createElement("input");
-		caixaOpcao.type = "checkbox";
-		caixaOpcao.dataset.chave = chave;
-		caixaOpcao.checked = !ocultas.includes(chave);
-		caixaOpcao.addEventListener("change", () => {
-			const escondidas = [...opcoes.querySelectorAll("input[data-chave]")]
+		const label = el("label");
+		const caixa = document.createElement("input");
+		caixa.type = "checkbox";
+		caixa.dataset.chave = chave;
+		caixa.checked = !ocultas.includes(chave);
+		caixa.addEventListener("change", () => {
+			const escondidas = [...zona.querySelectorAll("input[data-chave]")]
 				.filter(c => !c.checked).map(c => c.dataset.chave);
 			contextoMostrar()?.definir(escondidas);
 		});
-		label.append(caixaOpcao, " " + rotulo);
-		opcoes.appendChild(label);
+		label.append(caixa, document.createTextNode(rotulo));
+		zona.appendChild(label);
 	}
+	const botoes = el("div", "menu-botoes");
+	botoes.appendChild(botaoTexto("Repor", () => { contextoMostrar()?.repor(); redesenhar(); }));
+	zona.appendChild(botoes);
+	return zona;
 }
-
-$("#btn-mostrar").addEventListener("click", () => {
-	const lista = $("#lista-mostrar");
-	const abrir = lista.classList.contains("oculto");
-	lista.classList.toggle("oculto", !abrir);
-	$("#btn-mostrar").setAttribute("aria-expanded", String(abrir));
-	renderizarMostrar();
-});
-
-$("#btn-repor-mostrar").addEventListener("click", () => {
-	contextoMostrar()?.repor();
-	renderizarMostrar();
-});
 
 // -----------------------------------------------------------------------------
 // Folhas privadas: exportar, importar e reciclagem local
@@ -356,57 +359,48 @@ function dataCurta(iso) {
 	return new Date(iso).toLocaleDateString("pt-PT", { day: "numeric", month: "short", year: "numeric" });
 }
 
-function renderizarReciclagemPrivadas() {
-	const lista = $("#lista-reciclagem-privadas");
-	lista.innerHTML = "";
+function construirReciclagem() {
+	const zona = el("div", "menu-dentro");
 	const itens = folhas.listarReciclagem();
 	if (itens.length === 0) {
-		const vazio = document.createElement("li");
-		vazio.className = "painel-nota";
-		vazio.textContent = "A reciclagem está vazia.";
-		lista.appendChild(vazio);
-		return;
+		zona.appendChild(el("p", "painel-nota", "A reciclagem está vazia."));
+		return zona;
 	}
+	const lista = el("ul", "lista-reciclagem");
 	for (const item of itens) {
-		const li = document.createElement("li");
-		const info = document.createElement("div");
-		const titulo = document.createElement("strong");
-		titulo.textContent = item.folha.titulo || "Sem título";
-		const datas = document.createElement("span");
-		datas.className = "painel-nota";
-		datas.textContent = `Apagada a ${dataCurta(item.apagadaEm)} · sai da reciclagem a ${dataCurta(item.expiraEm)}`;
-		info.append(titulo, document.createElement("br"), datas);
-
-		const botoes = document.createElement("div");
-		botoes.className = "painel-botoes-linha";
-		const restaurar = document.createElement("button");
-		restaurar.className = "btn-normal btn-texto";
-		restaurar.textContent = "Restaurar";
-		restaurar.addEventListener("click", () => {
+		const li = el("li");
+		const titulo = item.folha.titulo || "Sem título";
+		li.append(el("strong", "", titulo), el("p", "painel-nota", `Apagada a ${dataCurta(item.apagadaEm)} · sai a ${dataCurta(item.expiraEm)}`));
+		const botoes = el("div", "menu-botoes");
+		botoes.appendChild(botaoTexto("Restaurar", () => {
 			if (folhas.restaurarDaReciclagem(item.folha.id)) {
-				renderizarReciclagemPrivadas();
+				notificar(`"${titulo}" restaurada`);
 				avisarFolhasAlteradas();
+				redesenhar();
 			}
-		});
-		const apagar = document.createElement("button");
-		apagar.className = "btn-normal btn-texto btn-apagar";
-		apagar.textContent = "Apagar de vez";
-		apagar.addEventListener("click", () => {
-			if (confirm(`Apagar "${item.folha.titulo || "Sem título"}" definitivamente? Esta ação não pode ser desfeita.`)) {
-				folhas.apagarDaReciclagem(item.folha.id);
-				renderizarReciclagemPrivadas();
-			}
-		});
-		botoes.append(restaurar, apagar);
-		li.append(info, botoes);
+		}));
+		botoes.appendChild(botaoTexto("Apagar de vez", async () => {
+			const sim = await confirmar({
+				titulo: "Apagar de vez?",
+				mensagem: `"${titulo}" é apagada definitivamente deste dispositivo. Não dá para desfazer.`,
+				botao: "Apagar de vez",
+				perigo: true
+			});
+			if (!sim) return;
+			folhas.apagarDaReciclagem(item.folha.id);
+			redesenhar();
+		}));
+		li.appendChild(botoes);
 		lista.appendChild(li);
 	}
+	zona.appendChild(lista);
+	return zona;
 }
 
-$("#btn-exportar-privadas").addEventListener("click", () => {
+async function exportarPrivadas() {
 	const dados = folhas.exportarPrivadas();
 	if (dados.folhas.length === 0) {
-		alert("Não há folhas privadas neste dispositivo.");
+		await avisar("Não há folhas privadas neste dispositivo.");
 		return;
 	}
 	const blob = new Blob([JSON.stringify(dados, null, 2)], { type: "application/json" });
@@ -415,48 +409,39 @@ $("#btn-exportar-privadas").addEventListener("click", () => {
 	a.download = `cancioneiro-folhas-privadas-${new Date().toISOString().slice(0, 10)}.json`;
 	a.click();
 	setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-});
+}
 
-$("#btn-importar-privadas").addEventListener("click", () => $("#input-importar-privadas").click());
-$("#input-importar-privadas").addEventListener("change", async () => {
-	const input = $("#input-importar-privadas");
-	const ficheiro = input.files?.[0];
-	input.value = "";
-	if (!ficheiro) return;
-	let dados;
-	try {
-		dados = JSON.parse(await ficheiro.text());
-	} catch {
-		alert("Não foi possível ler o ficheiro (não é um ficheiro de exportação válido).");
-		return;
-	}
-	const resultado = folhas.importarPrivadas(dados);
-	if (!resultado.sucesso) {
-		alert(resultado.erro);
-		return;
-	}
-	alert(`Folhas importadas: ${resultado.importadas}.` +
-		(resultado.ignoradas ? ` Ignoradas (já existiam iguais ou inválidas): ${resultado.ignoradas}.` : ""));
-	avisarFolhasAlteradas();
-});
-
-$("#btn-reciclagem-privadas").addEventListener("click", () => {
-	const lista = $("#lista-reciclagem-privadas");
-	const abrir = lista.classList.contains("oculto");
-	lista.classList.toggle("oculto", !abrir);
-	if (abrir) renderizarReciclagemPrivadas();
-});
+function importarPrivadas() {
+	const input = document.createElement("input");
+	input.type = "file";
+	input.accept = ".json,application/json";
+	input.addEventListener("change", async () => {
+		const ficheiro = input.files?.[0];
+		if (!ficheiro) return;
+		let dados;
+		try {
+			dados = JSON.parse(await ficheiro.text());
+		} catch {
+			await avisar("Não foi possível ler o ficheiro (não é um ficheiro de exportação válido).");
+			return;
+		}
+		const resultado = folhas.importarPrivadas(dados);
+		if (!resultado.sucesso) {
+			await avisar(resultado.erro);
+			return;
+		}
+		await avisar(`Folhas importadas: ${resultado.importadas}.` +
+			(resultado.ignoradas ? ` Ignoradas (já existiam iguais ou inválidas): ${resultado.ignoradas}.` : ""));
+		avisarFolhasAlteradas();
+	});
+	input.click();
+}
 
 // -----------------------------------------------------------------------------
 // Avisos de outras partes da app
 // -----------------------------------------------------------------------------
 
 // A sessão de admin é reposta pelo Firebase de forma assíncrona: atualiza os elementos .admin
-document.addEventListener("admin-alterado", atualizarBotoes);
-
-// O router avisa depois de mudar de página: a lista "Mostrar" volta a fechar
-document.addEventListener("pagina-alterada", () => {
-	$("#lista-mostrar").classList.add("oculto");
-	$("#btn-mostrar").setAttribute("aria-expanded", "false");
-	atualizarBotoes();
-});
+document.addEventListener("admin-alterado", () => { atualizarAdmin(); redesenhar(); });
+document.addEventListener("pagina-alterada", atualizarAdmin);
+document.addEventListener("fullscreenchange", redesenhar);

@@ -32,6 +32,11 @@ const DIAS_RECICLAGEM = 30;
 
 // Lê uma lista do localStorage. Se o conteúdo estiver corrompido, guarda-o à parte
 // (para não ser apagado pela gravação seguinte) e começa uma lista vazia.
+
+// Avisos: as janelas da app (o router põe-nas no dbApi); sem elas, as do browser
+function avisar(mensagem) {
+	return typeof dbApi.avisar === "function" ? dbApi.avisar(mensagem) : alert(mensagem);
+}
 function lerLista(chave) {
 	const guardado = localStorage.getItem(chave);
 	if (!guardado) return [];
@@ -46,7 +51,7 @@ function lerLista(chave) {
 			try { localStorage.setItem(chaveCopia, guardado); } catch { /* sem espaço */ }
 		}
 		localStorage.removeItem(chave);
-		alert("Os dados das folhas privadas neste dispositivo estavam danificados. " +
+		avisar("Os dados das folhas privadas neste dispositivo estavam danificados. " +
 			"Foi guardada uma cópia do conteúdo antigo (" + chaveCopia + ") para tentar recuperá-lo.");
 		return [];
 	}
@@ -59,7 +64,7 @@ function gravarLista(chave, lista) {
 		return true;
 	} catch (erro) {
 		console.error(`Não foi possível gravar ${chave}:`, erro);
-		alert("Não foi possível guardar neste dispositivo (o espaço de armazenamento do browser pode estar cheio). " +
+		avisar("Não foi possível guardar neste dispositivo (o espaço de armazenamento do browser pode estar cheio). " +
 			"A última alteração não foi gravada.");
 		return false;
 	}
@@ -201,13 +206,13 @@ async function guardarRemota(folha) {
 	}
 
 	if (resultado?.conflito) {
-		alert(resultado.erro + "\n\nA página vai ser recarregada para mostrar a versão atual. " +
+		await avisar(resultado.erro + "\n\nA página vai ser recarregada para mostrar a versão atual. " +
 			"A sua última alteração não foi gravada; volte a fazê-la, se ainda for precisa.");
 		location.reload();
 		return false;
 	}
 	if (!resultado?.sucesso) {
-		alert("Não foi possível guardar as alterações: " + (resultado?.erro || "erro desconhecido"));
+		avisar("Não foi possível guardar as alterações: " + (resultado?.erro || "erro desconhecido"));
 		return false;
 	}
 	return true;
@@ -291,13 +296,13 @@ export async function mudarTipo(folha, tipoDestino) {
 			if (tipoDestino === "publica" && !dbApi.isAdminAuthenticated()) {
 				return { sucesso: false, erro: "Só o administrador pode tornar uma folha pública." };
 			}
-			const codigo = dbApi.pedirNovoCodigo();
+			const codigo = await dbApi.pedirNovoCodigo();
 			if (!codigo) return { sucesso: false, erro: "Operação cancelada." };
 
 			const remota = await dbApi.criarFolhaRemota(tipoDestino, folha, codigo);
 			guardarPrivadas(lerLista(KEY_PRIVADAS).filter(f => f.id !== folha.id));
 			if (tipoDestino === "partilhada") lembrarPartilhada(remota.id);
-			alert(`Folha ${tipoDestino === "publica" ? "pública" : "partilhada"} criada.\nCódigo de edição: ${codigo}\n(Fica também visível no painel de partilha.)`);
+			await avisar(`Folha ${tipoDestino === "publica" ? "pública" : "partilhada"} criada.\nCódigo de edição: ${codigo}\n(Fica também visível no painel de partilha.)`);
 			return { sucesso: true, folha: remota };
 		}
 

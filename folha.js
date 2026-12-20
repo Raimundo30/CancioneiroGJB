@@ -1,4 +1,4 @@
-// folha.js — Página de uma folha de cânticos (modo apresentação)
+// folha.js — Página de uma folha de cânticos (fase 6a: um cântico por página)
 // Também tem o que a folha e o editor da folha partilham: o estado da folha aberta,
 // os cânticos lidos (cache) e o cartão de cada cântico (desenharCanticoDaFolha).
 
@@ -6,8 +6,12 @@ import { navigate, sinalPagina } from "./router.js";
 import { dbApi } from "./db-init.js";
 import * as folhas from "./folhas.js";
 import { preferencias, visibilidade } from "./preferencias.js";
-import { parseChordPro, renderizarCantico, lerCapo, tonalidade, descreverTom, escaparHtml } from "./parser.js";
-import { abrirJanela, criarTransposicao, ajustarTodasAsLetras, dataPorExtenso, urlQRCode } from "./ui.js";
+import { parseChordPro, renderizarCantico, lerCapo, tonalidade, descreverTom, converterAcorde, escaparHtml } from "./parser.js";
+import {
+	abrirJanela, criarTransposicao, ajustarTamanhoLetra, dataPorExtenso, urlQRCode, mostrarEstado,
+	criarBalao, ligarGestos, ligarZoomLetra, animarEntrada, abrirCamada, definirMenuPagina,
+	avisar, confirmar, notificar, copiarTexto, partilharLink
+} from "./ui.js";
 import { abrirOverlayExportacao } from "./exportador.js";
 
 // =============================================================================
@@ -20,6 +24,7 @@ export const estadoFolha = {
 	canticosCache: {},
 	momentoAtivo: 0,
 	ocultarLocal: null,	// menu "Mostrar": escolha deste dispositivo para a folha aberta (null = predefinição da folha)
+	ultimo: null,		// "momentoId|canticoId" do cântico onde se estava (ao reabrir, volta-se a ele)
 	tonsDaFolha: {},	// tons definidos no editor da folha (para o "Repor" da transposição)
 	caposDaFolha: {}	// capos definidos no editor da folha (null = o capo do cântico)
 };
@@ -147,73 +152,102 @@ function botao(classe, titulo, texto) {
 }
 
 // =============================================================================
-// SECÇÃO 3: Página
+// SECÇÃO 3: Página (fase 6a: um cântico por página)
+//   Barra: ← · título · ✎ · ⋮
+//   Índice: ao lado em ecrãs largos; no telemóvel, flutuante (meio da navegação de baixo)
+//   Navegação: ‹ momento · n de N › em baixo; deslizar e ← → também mudam de cântico
+//   Balão de tom e capo em baixo à direita (aplica-se ao cântico da página)
 // =============================================================================
+
+const leitura = {
+	paginas: [],	// [{ momento, entrada, pos, total }] pela ordem da folha
+	atual: 0,
+	balao: null,
+	indiceFlutuante: null
+};
 
 export async function renderFolha(folhaId) {
 	const app = document.getElementById("app");
 	if (!app) return;
 
 	app.innerHTML = `
-		<header class="header-grid">
-		<div class="header-info">
-			<button id="btn-voltar" class="btn-transparente btn-voltar">← Voltar</button>
-			<div id="folha-titulo-linha">
-			<h1 id="folha-titulo"></h1>
+		<header class="barra">
+			<button type="button" class="icone" id="btn-voltar" title="Voltar">←</button>
+			<div class="barra-titulo">
+				<h1 id="folha-titulo">Folha</h1>
+				<div class="barra-sub" id="folha-sub"></div>
 			</div>
-			<div id="folha-meta"></div>
-		</div>
-
-		<div class="btn-header btn-normal">
-			<button id="btn-definicoes" title="Definições">⚙</button>
-			<button id="btn-exportar-folha" title="Exportar folha">⤓</button>
-			<button id="btn-partilhar-folha" title="Partilhar folha">➦</button>
-			<button id="btn-editar-folha" title="Editar folha">✎</button>
-			<nav-comp id="nav-comp" class="VerPaginas oculto"></nav-comp>
-		</div>
+			<button type="button" class="icone" id="btn-editar-folha" title="Editar folha" hidden>✎</button>
+			<button type="button" class="icone" id="btn-menu" title="Menu" aria-haspopup="dialog">⋮</button>
 		</header>
-
-		<main id="folha-conteudo"></main>
+		<div class="leitura-corpo" id="folha-corpo">
+			<nav class="leitura-indice" id="folha-indice-lateral" aria-label="Índice da folha"></nav>
+			<main class="leitura-pagina" id="folha-conteudo"></main>
+		</div>
 	`;
+	document.getElementById("btn-voltar").addEventListener("click", () => navigate("/"));
+	mostrarEstado(document.getElementById("folha-conteudo"), { tipo: "carregar" });
 
 	await initFolha(folhaId);
 }
 
 async function initFolha(folhaId) {
 	const sinal = sinalPagina();
+	const conteudo = document.getElementById("folha-conteudo");
+	const tentarOutraVez = { texto: "Tentar outra vez", acao: () => renderFolha(folhaId) };
+	const irInicio = { texto: "Ir para o início", acao: () => navigate("/") };
 
 	let folhaCarregada = null;
 	try {
 		folhaCarregada = await folhas.obter(folhaId);
 	} catch (erro) {
 		console.error("Erro ao carregar a folha:", erro);
+		if (sinal.aborted) return;
+		mostrarEstado(conteudo, { tipo: "erro", acoes: [tentarOutraVez, irInicio] });
+		return;
 	}
 	if (sinal.aborted) return; // já se mudou de página
 
 	if (!folhaCarregada) {
-		document.getElementById("folha-titulo").textContent = "Folha não encontrada ou link inválido.";
+		document.getElementById("folha-titulo").textContent = "Folha não encontrada";
+		mostrarEstado(conteudo, { tipo: "vazio", titulo: "Folha não encontrada", texto: "Pode ter sido apagada, ou o link está incompleto.", acoes: [irInicio] });
 		return;
 	}
 
 	folhas.registarAbertura(folhaCarregada);
 
-	// Tons definidos no editor da folha: é para eles que o "Repor" da transposição volta
+	// Tons definidos no editor da folha: é para eles que o "×" do balão volta
 	guardarTonsDaFolha(folhaCarregada);
 
-	// Preferências deste dispositivo para esta folha (transposições, ver por página, o que se vê)
+	// Preferências deste dispositivo para esta folha (tons, capos, o que se vê, último cântico)
 	aplicarPrefsLocais(folhaCarregada, folhas.lerPreferencias(folhaCarregada.id));
 
-	await abrirFolhaNoEstado(folhaCarregada);
+	try {
+		await abrirFolhaNoEstado(folhaCarregada);
+		// Lê já todos os cânticos (vêm do pacote): o índice mostra-os todos e mudar de página é imediato
+		const ids = [...new Set(folhaCarregada.momentos.flatMap(m => m.canticos.map(c => c.canticoId)))];
+		await Promise.all(ids.map(id => carregarCantico(id).catch(erro => {
+			console.error("Erro ao carregar o cântico", id, erro);
+			return null;
+		})));
+	} catch (erro) {
+		console.error("Erro ao carregar os cânticos da folha:", erro);
+		if (sinal.aborted) return;
+		mostrarEstado(conteudo, { tipo: "erro", acoes: [tentarOutraVez, irInicio] });
+		return;
+	}
 	if (sinal.aborted) return;
 
 	inicializarCabecalhoFolha();
 	aplicarVisibilidadeFolha();
-	await renderizarFolha();
-	if (sinal.aborted) return;
+	montarLeitura(sinal);
 
-	document.addEventListener("preferencia-alterada", () => renderizarFolha(), { signal: sinal });
-
-	document.getElementById("btn-voltar").addEventListener("click", () => navigate("/"));
+	// Notação, acordes, o que se vê: volta a desenhar a página (o tamanho da letra é com o ui.js)
+	document.addEventListener("preferencia-alterada", (e) => {
+		if (e.detail?.chave === "tamanhoLetra") return;
+		desenharPagina();
+	}, { signal: sinal });
+	document.addEventListener("visibilidade-folha-alterada", () => desenharPagina(), { signal: sinal });
 
 	if (window.gtag) {
 		gtag('event', 'page_view', {
@@ -223,6 +257,92 @@ async function initFolha(folhaId) {
 			folha_titulo: estadoFolha.folha.titulo
 		});
 	}
+}
+
+/** Lista das páginas (um cântico cada), sem os cânticos que já não existem */
+function calcularPaginas() {
+	const paginas = [];
+	for (const momento of estadoFolha.folha.momentos) {
+		const entradas = momento.canticos.filter(e => estadoFolha.canticosCache[e.canticoId]);
+		entradas.forEach((entrada, j) => paginas.push({ momento, entrada, pos: j + 1, total: entradas.length }));
+	}
+	return paginas;
+}
+
+function chaveEntrada(p) {
+	return p ? `${p.momento.id}|${p.entrada.canticoId}` : null;
+}
+
+function montarLeitura(sinal) {
+	const app = document.getElementById("app");
+	const corpo = document.getElementById("folha-corpo");
+	const conteudo = document.getElementById("folha-conteudo");
+	leitura.paginas = calcularPaginas();
+	leitura.indiceFlutuante = null;
+
+	if (leitura.paginas.length === 0) {
+		mostrarEstado(conteudo, {
+			tipo: "vazio", titulo: "Esta folha ainda não tem cânticos",
+			texto: "Use o ✎ para os juntar.",
+			acoes: [{ texto: "Editar folha", acao: abrirEditor }]
+		});
+		return;
+	}
+
+	// Volta ao cântico onde se estava da última vez
+	const ultimo = leitura.paginas.findIndex(p => chaveEntrada(p) === estadoFolha.ultimo);
+	leitura.atual = ultimo === -1 ? 0 : ultimo;
+
+	corpo.classList.toggle("com-indice", true);
+
+	const nav = document.createElement("div");
+	nav.className = "nav-baixo";
+	nav.innerHTML = `
+		<button type="button" class="seta" data-ir="-1" title="Cântico anterior (←)" aria-label="Cântico anterior">‹</button>
+		<button type="button" class="meio" id="btn-indice-folha" title="Índice da folha" aria-haspopup="true"><b></b><small></small></button>
+		<button type="button" class="seta" data-ir="1" title="Cântico seguinte (→)" aria-label="Cântico seguinte">›</button>
+	`;
+	app.appendChild(nav);
+	nav.querySelectorAll("[data-ir]").forEach(b => b.addEventListener("click", () => ir(leitura.atual + Number(b.dataset.ir))));
+	nav.querySelector(".meio").addEventListener("click", alternarIndiceFlutuante);
+
+	leitura.balao = criarBalao(app, {
+		sinal,
+		aoMudar: (semitons, capo) => {
+			const { entrada } = leitura.paginas[leitura.atual];
+			transporEntrada(entrada, semitons, capo, estadoFolha.canticosCache[entrada.canticoId]?.capo || 0);
+			guardarPrefsLocais(estadoFolha.folha);
+			desenharPagina();
+		}
+	});
+
+	ligarGestos(corpo, (d) => ir(leitura.atual + d), sinal);
+	ligarZoomLetra(conteudo, sinal);
+
+	definirMenuPagina({
+		atalhos: [
+			{ icone: "➦", texto: "Partilhar", acao: abrirJanelaPartilha },
+			{ icone: "⤓", texto: "PDF", acao: abrirOverlayExportacao }
+		],
+		seccao: {
+			titulo: "Esta folha",
+			opcoes: [{ icone: "✎", texto: "Editar folha", sub: folhas.temCodigo(estadoFolha.folha) ? "Pede o código de edição" : "", acao: abrirEditor }]
+		}
+	});
+
+	desenharPagina();
+}
+
+function ir(n) {
+	if (n < 0 || n >= leitura.paginas.length || n === leitura.atual) return;
+	const dir = n > leitura.atual ? 1 : -1;
+	leitura.atual = n;
+	leitura.balao?.fechar();
+	fecharIndiceFlutuante();
+	estadoFolha.ultimo = chaveEntrada(leitura.paginas[n]);
+	guardarPrefsLocais(estadoFolha.folha);
+	window.scrollTo(0, 0);
+	desenharPagina(dir);
 }
 
 // =============================================================================
@@ -256,7 +376,6 @@ function capoDaFolha(momentoId, canticoId) {
 /** Grava as preferências deste dispositivo para a folha aberta */
 export function guardarPrefsLocais(folha) {
 	const prefs = {
-		verPaginas: folha.verPaginas || false,
 		transposicoes: {},
 		capos: {}
 	};
@@ -279,14 +398,15 @@ export function guardarPrefsLocais(folha) {
 		prefs.ocultar = estadoFolha.ocultarLocal;
 	}
 
+	// O cântico onde se estava (ao reabrir a folha, volta-se a ele)
+	if (estadoFolha.ultimo) prefs.ultimo = estadoFolha.ultimo;
+
 	folhas.gravarPreferencias(folha.id, prefs);
 }
 
 function aplicarPrefsLocais(folha, prefs) {
-	if (prefs.verPaginas !== undefined) {
-		folha.verPaginas = prefs.verPaginas;
-	}
 	estadoFolha.ocultarLocal = visibilidade.normalizar(prefs.ocultar, "folha");
+	estadoFolha.ultimo = typeof prefs.ultimo === "string" ? prefs.ultimo : null;
 
 	if (prefs.transposicoes) {
 		folha.momentos.forEach(momento => {
@@ -326,6 +446,7 @@ export function definirOcultarFolha(lista) {
 	estadoFolha.ocultarLocal = lista === null ? null : visibilidade.normalizar(lista, "folha");
 	guardarPrefsLocais(estadoFolha.folha);
 	aplicarVisibilidadeFolha();
+	document.dispatchEvent(new CustomEvent("visibilidade-folha-alterada"));
 }
 
 function aplicarVisibilidadeFolha() {
@@ -333,114 +454,170 @@ function aplicarVisibilidadeFolha() {
 }
 
 // =============================================================================
-// SECÇÃO 5: Desenho da folha (modo apresentação)
+// SECÇÃO 5: Desenho da página, do índice e da navegação
 // =============================================================================
 
-let _desenhoFolhaAtual = 0;
-
-async function renderizarFolha() {
-	const conteudo = document.getElementById("folha-conteudo");
-	if (!conteudo || !estadoFolha.folha) return; // a página já não está aberta
-
-	// Se começar outro desenho enquanto este espera pelos cânticos, este desiste
-	const desenho = ++_desenhoFolhaAtual;
-	const novoConteudo = document.createDocumentFragment();
-
-	const folha = estadoFolha.folha;
-	const verPaginas = folha.verPaginas === true;
-	const momentosFiltrados = folha.momentos.filter(m => m.canticos.length > 0);
-
-	for (let i = 0; i < momentosFiltrados.length; i++) {
-		const momento = momentosFiltrados[i];
-		const secDiv = document.createElement("div");
-		secDiv.className = "folha-momento";
-		if (verPaginas && i !== estadoFolha.momentoAtivo) secDiv.classList.add("oculto");
-		secDiv.dataset.index = i;
-
-		const cabMomento = document.createElement("div");
-		cabMomento.className = "folha-momento-cabecalho";
-		cabMomento.innerHTML = `<h2 class="folha-momento-titulo">${escaparHtml(momento.label)}</h2>`;
-		secDiv.appendChild(cabMomento);
-
-		for (const entrada of momento.canticos) {
-			const canticoData = await carregarCantico(entrada.canticoId);
-			if (desenho !== _desenhoFolhaAtual) return;
-			if (!canticoData) continue;
-
-			secDiv.appendChild(desenharCanticoDaFolha(entrada, momento, canticoData, {
-				referencia: tomDaFolha(momento.id, entrada.canticoId),
-				capoReferencia: capoDaFolha(momento.id, entrada.canticoId),
-				aoTranspor: (semitons, capo) => {
-					transporEntrada(entrada, semitons, capo, canticoData.capo);
-					guardarPrefsLocais(estadoFolha.folha);
-					renderizarFolha();
-				}
-			}));
-		}
-
-		novoConteudo.appendChild(secDiv);
-	}
-
-	conteudo.replaceChildren(novoConteudo);
-	requestAnimationFrame(ajustarTodasAsLetras);
-
-	atualizarNavegacao(momentosFiltrados);
+/** Tom de uma entrada da folha como está agora (com as escolhas deste dispositivo) */
+function tonalidadeDaEntrada(entrada) {
+	const c = estadoFolha.canticosCache[entrada.canticoId];
+	const tom = c.dados.meta.key || c.meta.tom;
+	const capoOriginal = c.capo || 0;
+	return { tom, capoOriginal, t: tonalidade({ tom, capoOriginal, semitons: entrada.tom || 0, capo: capoDaEntrada(entrada) }) };
 }
 
-// Navegação entre momentos (modo "Ver por página")
-function atualizarNavegacao(momentosFiltrados) {
-	const navComp = document.getElementById("nav-comp");
-	const btnIndice = navComp?.querySelector("#btn-indice");
-	if (!navComp || !btnIndice) return;
+/** "Tom: <b>Mi</b> (Dó · capo 4)" em HTML */
+function tomEmHtml(t, notacao) {
+	if (!t.soa) return "";
+	const soa = escaparHtml(converterAcorde(t.soa, notacao));
+	return t.capo
+		? `Tom: <b>${soa}</b> (${escaparHtml(converterAcorde(t.formas, notacao))} · capo ${t.capo})`
+		: `Tom: <b>${soa}</b>`;
+}
 
-	const verPaginas = estadoFolha.folha.verPaginas === true && momentosFiltrados.length > 1;
-	navComp.classList.toggle("oculto", !verPaginas);
-	if (!verPaginas) return;
+function desenharPagina(dir = 0) {
+	const conteudo = document.getElementById("folha-conteudo");
+	if (!conteudo || !leitura.paginas.length) return; // a página já não está aberta
+	const folha = estadoFolha.folha;
+	const { momento, entrada, pos, total } = leitura.paginas[leitura.atual];
+	const { meta, dados } = estadoFolha.canticosCache[entrada.canticoId];
+	const desenho = preferencias.opcoesDesenho();
+	const ocultas = new Set(ocultarAtualFolha());
+	const { tom, capoOriginal, t } = tonalidadeDaEntrada(entrada);
 
-	const btnAnterior = navComp.querySelector("#btn-anterior");
-	const btnSeguinte = navComp.querySelector("#btn-seguinte");
-	btnAnterior.disabled = estadoFolha.momentoAtivo <= 0;
-	btnAnterior.onclick = () => {
-		if (estadoFolha.momentoAtivo > 0) {
-			estadoFolha.momentoAtivo--;
-			renderizarFolha();
-		}
-	};
-	btnSeguinte.disabled = estadoFolha.momentoAtivo >= momentosFiltrados.length - 1;
-	btnSeguinte.onclick = () => {
-		if (estadoFolha.momentoAtivo < momentosFiltrados.length - 1) {
-			estadoFolha.momentoAtivo++;
-			renderizarFolha();
-		}
-	};
+	// Linha "autor · tom · categorias · ↗": só com o que está à vista
+	const autor = dados.meta.author || meta.autor;
+	const categorias = Array.isArray(meta.categorias) ? meta.categorias : [];
+	const partes = [];
+	if (autor && !ocultas.has("autor")) partes.push(`<span>${escaparHtml(autor)}</span>`);
+	if (tom && !ocultas.has("tom")) partes.push(`<span>${tomEmHtml(t, desenho.notacao)}</span>`);
+	if (categorias.length && !ocultas.has("categorias")) partes.push(`<span>${escaparHtml(categorias.join(" · "))}</span>`);
+	const meta1 = partes.join("<span aria-hidden=\"true\">·</span>");
 
-	let navDropdown = document.getElementById("folha-nav-dropdown");
-	if (!navDropdown) {
-		navDropdown = document.createElement("ul");
-		navDropdown.id = "folha-nav-dropdown";
-		navDropdown.className = "dropdown oculto";
-		navComp.appendChild(navDropdown);
+	const capa = leitura.atual === 0 ? htmlCapa(folha, "cabeca-folha") : "";
+	conteudo.innerHTML = `
+		${capa}
+		<div class="momento-rotulo">${escaparHtml(momento.label)}${total > 1 ? ` <span>· ${pos} de ${total}</span>` : ""}</div>
+		<h2 class="pagina-titulo">${escaparHtml(dados.meta.title || meta.titulo)}</h2>
+		<div class="pagina-meta">${meta1}<button type="button" class="btn-abre-cantico" title="Abrir o cântico num separador novo">↗ Abrir</button></div>
+		${entrada.notas ? `<div class="pagina-notas">📝 ${escaparHtml(entrada.notas)}</div>` : ""}
+		<div class="pagina-letra cantico-letra">${renderizarCantico(dados, t.desvio, entrada.seccoes, { ...desenho, tom })}</div>
+	`;
+	conteudo.querySelector(".btn-abre-cantico").addEventListener("click", () => {
+		window.open(`#/cantico?id=${encodeURIComponent(entrada.canticoId)}`, "_blank");
+	});
+	animarEntrada(conteudo, dir);
+	const letra = conteudo.querySelector(".cantico-letra");
+	requestAnimationFrame(() => ajustarTamanhoLetra(letra));
 
-		btnIndice.addEventListener("click", () => navDropdown.classList.toggle("oculto"));
-		document.addEventListener("click", (e) => {
-			if (!navDropdown.contains(e.target) && e.target !== btnIndice) {
-				navDropdown.classList.add("oculto");
-			}
-		}, { signal: sinalPagina() });
+	// Navegação
+	const nav = document.querySelector(".nav-baixo");
+	if (nav) {
+		nav.querySelector(".meio b").textContent = momento.label;
+		nav.querySelector(".meio small").textContent = `${leitura.atual + 1} de ${leitura.paginas.length}`;
+		nav.querySelector('[data-ir="-1"]').disabled = leitura.atual === 0;
+		nav.querySelector('[data-ir="1"]').disabled = leitura.atual === leitura.paginas.length - 1;
 	}
 
-	navDropdown.innerHTML = "";
-	momentosFiltrados.forEach((m, i) => {
-		const li = document.createElement("li");
-		li.textContent = m.label;
-		if (i === estadoFolha.momentoAtivo) li.classList.add("ativo");
-		li.addEventListener("click", () => {
-			estadoFolha.momentoAtivo = i;
-			navDropdown.classList.add("oculto");
-			renderizarFolha();
-		});
-		navDropdown.appendChild(li);
+	// Índice ao lado (e o flutuante, se estiver aberto)
+	desenharIndice(document.getElementById("folha-indice-lateral"), true);
+	if (leitura.indiceFlutuante) desenharIndice(leitura.indiceFlutuante, false);
+
+	// Balão: o cântico desta página; o "×" volta ao que está na folha
+	const tomFolha = descreverTom(tonalidade({
+		tom, capoOriginal,
+		semitons: tomDaFolha(momento.id, entrada.canticoId),
+		capo: capoDaFolha(momento.id, entrada.canticoId)
+	}), desenho.notacao);
+	leitura.balao?.configurar({
+		titulo: dados.meta.title || meta.titulo,
+		sub: `${momento.label}${tomFolha ? ` · na folha: ${tomFolha}` : ""}`,
+		tom, capoOriginal,
+		semitons: entrada.tom || 0,
+		capo: capoDaEntrada(entrada),
+		referencia: tomDaFolha(momento.id, entrada.canticoId),
+		capoReferencia: capoDaFolha(momento.id, entrada.canticoId),
+		notacao: desenho.notacao,
+		visivel: desenho.mostrarAcordes
 	});
+}
+
+/** Data e notas da folha (por cima do 1.º cântico, ou no topo do índice) */
+function htmlCapa(folha, classe) {
+	const data = dataPorExtenso(folha.data);
+	if (!data && !folha.notas) return "";
+	return `<div class="${classe}">${data ? `<b>${escaparHtml(data)}</b>` : ""}${data && folha.notas ? "\n" : ""}${escaparHtml(folha.notas || "")}</div>`;
+}
+
+function desenharIndice(contentor, comCapa) {
+	if (!contentor) return;
+	const notacao = preferencias.obter("notacao");
+	let html = comCapa ? htmlCapa(estadoFolha.folha, "indice-capa") : "";
+	let anterior = null;
+	leitura.paginas.forEach((p, k) => {
+		if (p.momento !== anterior) {
+			html += `<div class="indice-grupo">${escaparHtml(p.momento.label)}</div>`;
+			anterior = p.momento;
+		}
+		const { meta, dados } = estadoFolha.canticosCache[p.entrada.canticoId];
+		const { t } = tonalidadeDaEntrada(p.entrada);
+		html += `<button type="button" class="indice-item${k === leitura.atual ? " atual" : ""}" data-k="${k}"${k === leitura.atual ? ' aria-current="true"' : ""}>
+			<small>${k + 1}</small><span class="indice-titulo">${escaparHtml(dados.meta.title || meta.titulo)}</span>
+			<span class="indice-tom">${escaparHtml(converterAcorde(t.soa, notacao))}</span></button>`;
+	});
+	const scroll = contentor.scrollTop;
+	contentor.innerHTML = html;
+	contentor.scrollTop = scroll;
+	contentor.querySelectorAll("[data-k]").forEach(b => b.addEventListener("click", () => ir(Number(b.dataset.k))));
+
+	// O atual fica à vista (sem mexer na página)
+	const atual = contentor.querySelector(".atual");
+	if (atual && (atual.offsetTop < contentor.scrollTop || atual.offsetTop + atual.offsetHeight > contentor.scrollTop + contentor.clientHeight)) {
+		contentor.scrollTop = atual.offsetTop - contentor.clientHeight / 2;
+	}
+}
+
+function indiceAoLado() {
+	const lateral = document.getElementById("folha-indice-lateral");
+	return Boolean(lateral && getComputedStyle(lateral).display !== "none");
+}
+
+let _libertarIndice = null;
+
+function alternarIndiceFlutuante() {
+	if (indiceAoLado()) return; // já está à vista
+	if (leitura.indiceFlutuante) {
+		fecharIndiceFlutuante();
+		return;
+	}
+	leitura.balao?.fechar();
+	const caixa = document.createElement("div");
+	caixa.className = "indice-flutuante";
+	caixa.setAttribute("role", "dialog");
+	caixa.setAttribute("aria-label", "Índice da folha");
+	document.getElementById("app").appendChild(caixa);
+	leitura.indiceFlutuante = caixa;
+	desenharIndice(caixa, false);
+	_libertarIndice = abrirCamada(fecharIndiceFlutuante);
+	document.getElementById("btn-indice-folha")?.setAttribute("aria-expanded", "true");
+	caixa.querySelector(".atual")?.focus({ preventScroll: true });
+
+	// Tocar fora fecha
+	const fora = (e) => {
+		if (!caixa.contains(e.target) && !e.target.closest("#btn-indice-folha")) fecharIndiceFlutuante();
+	};
+	document.addEventListener("pointerdown", fora, { capture: true, signal: sinalPagina() });
+	caixa._fora = fora;
+}
+
+function fecharIndiceFlutuante() {
+	const caixa = leitura.indiceFlutuante;
+	if (!caixa) return;
+	leitura.indiceFlutuante = null;
+	document.removeEventListener("pointerdown", caixa._fora, { capture: true });
+	caixa.remove();
+	document.getElementById("btn-indice-folha")?.setAttribute("aria-expanded", "false");
+	_libertarIndice?.();
+	_libertarIndice = null;
 }
 
 // =============================================================================
@@ -452,8 +629,8 @@ async function abrirEditor() {
 	const resultado = await folhas.autorizarEdicao(folha);
 	if (resultado.sucesso) {
 		navigate("/editor-folha", { id: folha.id });
-	} else {
-		alert(resultado.erro || "Não foi possível autenticar.");
+	} else if (!resultado.cancelado) {
+		await avisar(resultado.erro || "Não foi possível autenticar.");
 	}
 }
 
@@ -473,31 +650,30 @@ function abrirJanelaPartilha() {
 				<p>${descricao}</p>
 			</div>
 			<button class="btn-opcao-partilha" data-tipo="${tipo}" ${folha.tipo === tipo ? "disabled" : ""}>
-				${folha.tipo === tipo ? "Tipo atual" : `Tornar ${nome.toLowerCase()}`}
+				${folha.tipo === tipo ? "✓ Atual" : `Tornar ${nome.toLowerCase()}`}
 			</button>
 		</div>`;
 
 	const html = `
 		<div class="painel-corpo">
 			${podeMudarTipo ? `
-				${opcaoTipo("privada", "Privada", "Apenas você pode aceder")}
-				${opcaoTipo("partilhada", "Partilhada", "Qualquer pessoa com link pode aceder e editar")}
-				${opcaoTipo("publica", "Pública", "Qualquer pessoa pode ver (leitura apenas)")}
+				${opcaoTipo("privada", "Privada", "Só neste dispositivo")}
+				${opcaoTipo("partilhada", "Partilhada", "Quem tem o link vê; quem tem o código edita")}
+				${opcaoTipo("publica", "Pública", "Todos veem na página inicial (só o admin)")}
 			` : ""}
 
 			${!privada ? `
 				<div class="secao-compartilhamento">
 					<h3>Partilhar esta folha</h3>
 					<div class="grupo-link">
-						<label>Link:</label>
 						<div class="link-container">
-							<input type="text" id="inp-link-partilha" readonly value="${escaparHtml(folhas.linkPartilha(folha.id))}">
+							<input type="text" id="inp-link-partilha" readonly value="${escaparHtml(folhas.linkPartilha(folha.id))}" aria-label="Link da folha">
 							<button id="btn-copiar-link" class="btn-secundario">Copiar</button>
 						</div>
+						${navigator.share ? `<button id="btn-partilhar-link" class="btn-secundario">➦ Enviar…</button>` : ""}
 					</div>
 					<div class="grupo-qrcode">
-						<label>QR Code:</label>
-						<div id="container-qrcode"><img class="qrcode-imagem" alt="QR Code" src="${escaparHtml(urlQRCode(folhas.linkPartilha(folha.id)))}"></div>
+						<div class="container-qrcode"><img class="qrcode-imagem" alt="QR code do link da folha" src="${escaparHtml(urlQRCode(folhas.linkPartilha(folha.id)))}"></div>
 					</div>
 				</div>
 
@@ -507,22 +683,22 @@ function abrirJanelaPartilha() {
 						${codigoGuardado ? `
 							<div class="grupo-codigo-edicao">
 								<div class="codigo-container">
-									<input type="text" id="inp-codigo-edicao" readonly value="${escaparHtml(codigoGuardado)}">
+									<input type="text" id="inp-codigo-edicao" readonly value="${escaparHtml(codigoGuardado)}" aria-label="Código de edição">
 									<button id="btn-copiar-codigo" class="btn-secundario">Copiar</button>
 								</div>
-								<button id="btn-esquecer-codigo" class="btn-secundario">Esquecer código neste dispositivo</button>
+								<button id="btn-esquecer-codigo" class="btn-secundario">Esquecer neste dispositivo</button>
 							</div>
 						` : ""}
 						<div class="editar-codigo">
-							<p>Se quiser alterar o código de edição, clique no botão abaixo. Isto invalidará o código antigo.</p>
-							<button id="btn-alterar-codigo" class="btn-primario">Alterar código${!codigoGuardado && admin ? " (Admin)" : ""}</button>
+							<p>Ao mudar o código, o antigo deixa de servir.</p>
+							<button id="btn-alterar-codigo" class="btn-secundario">Mudar código${!codigoGuardado && admin ? " (admin)" : ""}</button>
 						</div>
 					</div>
 				` : ""}
 
 				<div class="secao-copiar">
-					<h3>Guardar nesta App</h3>
-					<p>Cria uma cópia privada desta folha no seu dispositivo</p>
+					<h3>Guardar nesta app</h3>
+					<p>Cria uma cópia privada desta folha neste dispositivo.</p>
 					<button id="btn-copiar-folha-privada" class="btn-primario">⬇ Guardar cópia</button>
 				</div>
 			` : ""}
@@ -533,86 +709,91 @@ function abrirJanelaPartilha() {
 	const janela = abrirJanela({ titulo: "Partilhar folha", conteudo: html, id: "janela-partilha" });
 	_janelaPartilha = janela;
 	const corpo = janela.corpo;
-	const reabrir = () => { janela.fechar(); abrirJanelaPartilha(); };
+	const reabrir = async () => { await janela.fechar(); abrirJanelaPartilha(); };
 
 	corpo.querySelectorAll(".btn-opcao-partilha:not([disabled])").forEach(btn => {
 		btn.addEventListener("click", async () => {
-			await alterarTipoFolha(btn.dataset.tipo);
-			reabrir();
+			if (await alterarTipoFolha(btn.dataset.tipo)) reabrir();
 		});
 	});
 
-	const copiar = (idInput, mensagem) => async () => {
-		const input = corpo.querySelector(idInput);
-		try {
-			await navigator.clipboard.writeText(input.value);
-		} catch {
-			input.select();
-			document.execCommand("copy");
-		}
-		alert(mensagem);
-	};
-	corpo.querySelector("#btn-copiar-link")?.addEventListener("click", copiar("#inp-link-partilha", "Link copiado!"));
-	corpo.querySelector("#btn-copiar-codigo")?.addEventListener("click", copiar("#inp-codigo-edicao", "Código copiado!"));
+	corpo.querySelector("#btn-copiar-link")?.addEventListener("click", () => copiarTexto(corpo.querySelector("#inp-link-partilha").value, "Link copiado"));
+	corpo.querySelector("#btn-partilhar-link")?.addEventListener("click", () => partilharLink(folhas.linkPartilha(folha.id), folha.titulo));
+	corpo.querySelector("#btn-copiar-codigo")?.addEventListener("click", () => copiarTexto(corpo.querySelector("#inp-codigo-edicao").value, "Código copiado"));
 
-	corpo.querySelector("#btn-esquecer-codigo")?.addEventListener("click", () => {
-		if (!confirm("Esquecer o código desta folha neste dispositivo? Vai ter de o introduzir de novo para editar.")) return;
+	corpo.querySelector("#btn-esquecer-codigo")?.addEventListener("click", async () => {
+		const sim = await confirmar({
+			titulo: "Esquecer o código?",
+			mensagem: "Este dispositivo deixa de saber o código desta folha. Para editar, vai ter de o introduzir de novo.",
+			botao: "Esquecer"
+		});
+		if (!sim) return;
 		folhas.codigos.esquecer(folha);
 		reabrir();
 	});
 
 	corpo.querySelector("#btn-alterar-codigo")?.addEventListener("click", async () => {
-		const novoCodigo = folhas.codigos.pedirNovo("Novo código de edição");
+		const novoCodigo = await folhas.codigos.pedirNovo("Novo código de edição");
 		if (novoCodigo === null) return;
 		const resultado = await folhas.codigos.alterar(folha, novoCodigo);
 		if (resultado.sucesso) {
-			alert(`Código alterado.\nNovo código: ${resultado.codigo}`);
+			await avisar(`Novo código: ${resultado.codigo}`, { titulo: "Código alterado" });
 			reabrir();
 		} else {
-			alert("Não foi possível alterar o código: " + (resultado.erro || "erro desconhecido"));
+			await avisar("Não foi possível alterar o código: " + (resultado.erro || "erro desconhecido"));
 		}
 	});
 
-	corpo.querySelector("#btn-copiar-folha-privada")?.addEventListener("click", () => {
+	corpo.querySelector("#btn-copiar-folha-privada")?.addEventListener("click", async () => {
 		const copia = folhas.copiarParaPrivada(estadoFolha.folha);
 		if (!copia) return;
-		janela.fechar();
-		alert("Cópia guardada com sucesso!");
+		await janela.fechar();
+		notificar("Cópia guardada");
 		navigate("/editor-folha", { id: copia.id });
 	});
 }
 
+/** Muda o tipo da folha aberta. Devolve true se mudou. */
 async function alterarTipoFolha(novoTipo) {
 	const folha = estadoFolha.folha;
-	if (folha.tipo === novoTipo) return;
+	if (folha.tipo === novoTipo) return false;
 
 	const resultado = await folhas.mudarTipo(folha, novoTipo);
 	if (!resultado.sucesso) {
-		alert("Erro ao alterar tipo: " + (resultado.erro || "Desconhecido"));
-		return;
+		if (resultado.erro !== "Operação cancelada.") await avisar("Não foi possível mudar o tipo: " + (resultado.erro || "erro desconhecido"));
+		return false;
 	}
 
-	// Mantém as preferências locais (verPaginas, transposições) na folha no novo tipo
+	// Mantém as preferências locais (tons, o que se vê) na folha no novo tipo
 	const novaFolha = resultado.folha || { ...folha, tipo: novoTipo };
 	aplicarPrefsLocais(novaFolha, folhas.lerPreferencias(novaFolha.id));
 	estadoFolha.folha = novaFolha;
-
-	alert("Tipo de folha alterado com sucesso!");
+	leitura.paginas = calcularPaginas();
+	inicializarCabecalhoFolha();
+	desenharPagina();
+	notificar("Tipo da folha alterado");
+	return true;
 }
 
 // =============================================================================
-// SECÇÃO 7: Cabeçalho
+// SECÇÃO 7: Barra de cima
 // =============================================================================
+
+const NOMES_TIPO = { privada: "Privada", partilhada: "Partilhada", publica: "Pública" };
 
 function inicializarCabecalhoFolha() {
 	const folha = estadoFolha.folha;
+	const n = folha.momentos.reduce((s, m) => s + m.canticos.length, 0);
 
 	document.getElementById("folha-titulo").textContent = folha.titulo;
 	document.title = folha.titulo;
-	document.getElementById("folha-meta").textContent =
-		[dataPorExtenso(folha.data), folha.notas].filter(Boolean).join(" · ");
+	document.getElementById("folha-sub").textContent =
+		[NOMES_TIPO[folha.tipo], `${n} ${n === 1 ? "cântico" : "cânticos"}`].filter(Boolean).join(" · ");
 
-	document.getElementById("btn-editar-folha")?.addEventListener("click", abrirEditor);
-	document.getElementById("btn-partilhar-folha")?.addEventListener("click", abrirJanelaPartilha);
-	document.getElementById("btn-exportar-folha")?.addEventListener("click", abrirOverlayExportacao);
+	const editar = document.getElementById("btn-editar-folha");
+	if (editar && !editar.dataset.ligado) {
+		editar.dataset.ligado = "1";
+		editar.hidden = false;
+		editar.addEventListener("click", abrirEditor);
+	}
 }

@@ -2,12 +2,17 @@
 // É o único script do index.html: importa as páginas, e cada ficheiro importa o que usa.
 
 import { visibilidade } from "./preferencias.js";
+import { dbApi } from "./db-init.js";
+import { fecharCamadas, definirMenuPagina, confirmar, avisar, pedirTexto } from "./ui.js";
 import { renderHome } from "./inicio.js";
 import { renderFolha } from "./folha.js";
 import { renderCantico } from "./cantico.js";
 import { renderEditorFolha } from "./editor-folha.js";
 import { renderEditorCantico } from "./editor-cantico.js";
-import "./painel.js"; // painel de definições (liga-se sozinho)
+import "./painel.js"; // menu ⋮ (liga-se sozinho)
+
+// A base de dados e o repositório de folhas usam as janelas da app (em vez de prompt e alert)
+dbApi.definirDialogos({ pedirTexto, avisar });
 
 export function getRoute() {
 	const hash = location.hash || "#/";
@@ -20,7 +25,10 @@ export function getRoute() {
 	
 export function navigate(path, params = {}) {
 	const query = new URLSearchParams(params).toString();
-	location.hash = `#${path}${query ? `?${query}` : ""}`;
+	const destino = `#${path}${query ? `?${query}` : ""}`;
+	// Primeiro fecha o que está aberto (menu, janelas) e tira-o do histórico;
+	// só depois muda o endereço (senão o "recuar" das camadas levava a página nova)
+	fecharCamadas().then(() => { location.hash = destino; });
 }
 
 // -----------------------------------------------------------------------------
@@ -46,6 +54,11 @@ function resolveRoute() {
 	_controladorPagina = new AbortController();
 	// O que estava escondido na página anterior (menu "Mostrar") não passa para a seguinte
 	visibilidade.limpar();
+	// O menu ⋮ e o CSS sabem em que página se está (os editores mantêm o aspeto antigo até à 6a2)
+	definirMenuPagina(null);
+	const app = document.getElementById("app");
+	if (app) app.dataset.pagina = ({ "/folha": "folha", "/cantico": "cantico", "/editor-folha": "editor-folha", "/editor-cantico": "editor-cantico" })[path] || "inicio";
+	window.scrollTo(0, 0);
 
 	switch (path) {
 		case "/":
@@ -72,7 +85,7 @@ function resolveRoute() {
 			renderHome();
 	}
 
-	// O painel de definições ajusta-se à página nova
+	// O menu e as camadas ajustam-se à página nova
 	document.dispatchEvent(new CustomEvent("pagina-alterada", { detail: { path } }));
 }
 
@@ -101,10 +114,21 @@ function haAlteracoesPorGravar() {
 
 function aoMudarHash() {
 	if (location.hash === _hashAtual) return;
-	if (haAlteracoesPorGravar() &&
-		!confirm("Tem alterações por gravar. Sair mesmo assim? As alterações perdem-se.")) {
-		// Fica na página: repõe o endereço anterior sem voltar a desenhar a página
+	if (haAlteracoesPorGravar()) {
+		// Fica na página (repõe o endereço anterior sem a voltar a desenhar) e pergunta
+		const destino = location.hash;
 		history.pushState(null, "", _hashAtual || "#/");
+		confirmar({
+			titulo: "Alterações por gravar",
+			mensagem: "Sair mesmo assim? As alterações perdem-se.",
+			botao: "Sair sem gravar",
+			cancelar: "Ficar",
+			perigo: true
+		}).then((sair) => {
+			if (!sair) return;
+			_haAlteracoesPorGravar = null;
+			location.hash = destino;
+		});
 		return;
 	}
 	_hashAtual = location.hash;
